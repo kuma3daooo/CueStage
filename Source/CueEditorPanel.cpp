@@ -1,0 +1,256 @@
+#include "CueEditorPanel.h"
+
+CueEditorPanel::CueEditorPanel(CueList& cueListToEdit, juce::AudioFormatManager& formatManagerToUse)
+    : cueList(cueListToEdit),
+      waveformDisplay(formatManagerToUse)
+{
+    addAndMakeVisible(nameLabel);
+    addAndMakeVisible(nameEditor);
+    addAndMakeVisible(cueNumberLabel);
+    addAndMakeVisible(cueNumberEditor);
+    addAndMakeVisible(fileLabel);
+    addAndMakeVisible(fileDisplay);
+    addAndMakeVisible(browseFileButton);
+    addAndMakeVisible(gainLabel);
+    addAndMakeVisible(gainSlider);
+    addAndMakeVisible(fadeInLabel);
+    addAndMakeVisible(fadeInSlider);
+    addAndMakeVisible(fadeOutLabel);
+    addAndMakeVisible(fadeOutSlider);
+    addAndMakeVisible(waitLabel);
+    addAndMakeVisible(waitSlider);
+    addAndMakeVisible(autoAdvanceToggle);
+    addAndMakeVisible(loopToggle);
+    addAndMakeVisible(colorButton);
+    addAndMakeVisible(waveformDisplay);
+
+    fileDisplay.setReadOnly(true);
+
+    gainSlider.setRange(-60.0, 12.0, 0.1);
+    gainSlider.setTextValueSuffix(" dB");
+    gainSlider.setSliderStyle(juce::Slider::LinearHorizontal);
+    gainSlider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 70, 20);
+
+    fadeInSlider.setRange(0.0, 30.0, 0.1);
+    fadeInSlider.setTextValueSuffix(" s");
+    fadeInSlider.setSliderStyle(juce::Slider::LinearHorizontal);
+    fadeInSlider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 70, 20);
+
+    fadeOutSlider.setRange(0.0, 30.0, 0.1);
+    fadeOutSlider.setTextValueSuffix(" s");
+    fadeOutSlider.setSliderStyle(juce::Slider::LinearHorizontal);
+    fadeOutSlider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 70, 20);
+
+    // 待機時間は、ファイル未設定のキュー(待機キュー)をGoしたときに使われる
+    waitSlider.setRange(0.0, 600.0, 0.1);
+    waitSlider.setTextValueSuffix(" s");
+    waitSlider.setSliderStyle(juce::Slider::LinearHorizontal);
+    waitSlider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 70, 20);
+    waitSlider.setSkewFactorFromMidPoint(10.0);
+
+    nameEditor.onTextChange = [this] { applyChangesToSelectedCue(); };
+    cueNumberEditor.onTextChange = [this] { applyChangesToSelectedCue(); };
+    gainSlider.onValueChange = [this] { applyChangesToSelectedCue(); };
+    fadeInSlider.onValueChange = [this] { applyChangesToSelectedCue(); };
+    fadeOutSlider.onValueChange = [this] { applyChangesToSelectedCue(); };
+    waitSlider.onValueChange = [this] { applyChangesToSelectedCue(); };
+    autoAdvanceToggle.onClick = [this] { applyChangesToSelectedCue(); };
+    loopToggle.onClick = [this] { applyChangesToSelectedCue(); };
+    colorButton.onClick = [this] { showColorPicker(); };
+    browseFileButton.onClick = [this] { browseForAudioFile(); };
+
+    cueList.addChangeListener(this);
+    refreshFromSelectedCue();
+}
+
+CueEditorPanel::~CueEditorPanel()
+{
+    cueList.removeChangeListener(this);
+}
+
+void CueEditorPanel::resized()
+{
+    auto area = getLocalBounds().reduced(8);
+
+    auto row = area.removeFromTop(24);
+    nameLabel.setBounds(row.removeFromLeft(120));
+    nameEditor.setBounds(row);
+    area.removeFromTop(4);
+
+    row = area.removeFromTop(24);
+    cueNumberLabel.setBounds(row.removeFromLeft(120));
+    cueNumberEditor.setBounds(row);
+    area.removeFromTop(4);
+
+    row = area.removeFromTop(24);
+    fileLabel.setBounds(row.removeFromLeft(120));
+    browseFileButton.setBounds(row.removeFromRight(70));
+    row.removeFromRight(4);
+    fileDisplay.setBounds(row);
+    area.removeFromTop(4);
+
+    row = area.removeFromTop(24);
+    gainLabel.setBounds(row.removeFromLeft(120));
+    gainSlider.setBounds(row);
+    area.removeFromTop(4);
+
+    row = area.removeFromTop(24);
+    fadeInLabel.setBounds(row.removeFromLeft(120));
+    fadeInSlider.setBounds(row);
+    area.removeFromTop(4);
+
+    row = area.removeFromTop(24);
+    fadeOutLabel.setBounds(row.removeFromLeft(120));
+    fadeOutSlider.setBounds(row);
+    area.removeFromTop(4);
+
+    row = area.removeFromTop(24);
+    waitLabel.setBounds(row.removeFromLeft(120));
+    waitSlider.setBounds(row);
+    area.removeFromTop(4);
+
+    row = area.removeFromTop(24);
+    autoAdvanceToggle.setBounds(row);
+    area.removeFromTop(4);
+
+    row = area.removeFromTop(28);
+    loopToggle.setBounds(row.removeFromLeft(140));
+    colorButton.setBounds(row.removeFromLeft(140));
+    area.removeFromTop(8);
+
+    waveformDisplay.setBounds(area.removeFromTop(140));
+}
+
+void CueEditorPanel::changeListenerCallback(juce::ChangeBroadcaster* source)
+{
+    if (source == &cueList)
+    {
+        refreshFromSelectedCue();
+        return;
+    }
+
+    if (auto* colourSelector = dynamic_cast<juce::ColourSelector*>(source))
+    {
+        auto selectedIndex = cueList.getSelectedIndex();
+
+        if (juce::isPositiveAndBelow(selectedIndex, cueList.getNumCues()))
+        {
+            cueList.getCue(selectedIndex).colorLabel = colourSelector->getCurrentColour();
+            colorButton.setColour(juce::TextButton::buttonColourId, colourSelector->getCurrentColour());
+            cueList.sendChangeMessage();
+        }
+    }
+}
+
+void CueEditorPanel::refreshFromSelectedCue()
+{
+    isUpdatingFromModel = true;
+
+    auto selectedIndex = cueList.getSelectedIndex();
+
+    if (juce::isPositiveAndBelow(selectedIndex, cueList.getNumCues()))
+    {
+        setEnabled(true);
+
+        const auto& cue = cueList.getCue(selectedIndex);
+
+        if (!nameEditor.hasKeyboardFocus(true))
+            nameEditor.setText(cue.name, juce::dontSendNotification);
+
+        if (!cueNumberEditor.hasKeyboardFocus(true))
+            cueNumberEditor.setText(cue.cueNumber, juce::dontSendNotification);
+
+        fileDisplay.setText(cue.audioFile.getFullPathName(), juce::dontSendNotification);
+
+        gainSlider.setValue(cue.gainDecibels, juce::dontSendNotification);
+        fadeInSlider.setValue(cue.fadeInSeconds, juce::dontSendNotification);
+        fadeOutSlider.setValue(cue.fadeOutSeconds, juce::dontSendNotification);
+        waitSlider.setValue(cue.waitSeconds, juce::dontSendNotification);
+        autoAdvanceToggle.setToggleState(cue.autoAdvanceEnabled, juce::dontSendNotification);
+        loopToggle.setToggleState(cue.loopEnabled, juce::dontSendNotification);
+        colorButton.setColour(juce::TextButton::buttonColourId, cue.colorLabel);
+
+        waveformDisplay.setAudioFile(cue.audioFile);
+    }
+    else
+    {
+        setEnabled(false);
+        waveformDisplay.setAudioFile(juce::File());
+    }
+
+    isUpdatingFromModel = false;
+}
+
+void CueEditorPanel::applyChangesToSelectedCue()
+{
+    if (isUpdatingFromModel)
+        return;
+
+    auto selectedIndex = cueList.getSelectedIndex();
+
+    if (!juce::isPositiveAndBelow(selectedIndex, cueList.getNumCues()))
+        return;
+
+    auto& cue = cueList.getCue(selectedIndex);
+    cue.name = nameEditor.getText();
+    cue.cueNumber = cueNumberEditor.getText();
+    cue.gainDecibels = gainSlider.getValue();
+    cue.fadeInSeconds = fadeInSlider.getValue();
+    cue.fadeOutSeconds = fadeOutSlider.getValue();
+    cue.waitSeconds = waitSlider.getValue();
+    cue.autoAdvanceEnabled = autoAdvanceToggle.getToggleState();
+    cue.loopEnabled = loopToggle.getToggleState();
+
+    cueList.sendChangeMessage();
+}
+
+void CueEditorPanel::browseForAudioFile()
+{
+    auto selectedIndex = cueList.getSelectedIndex();
+
+    if (!juce::isPositiveAndBelow(selectedIndex, cueList.getNumCues()))
+        return;
+
+    activeFileChooser = std::make_unique<juce::FileChooser>(
+        utf8Text("オーディオファイルを選択"),
+        juce::File(),
+        "*.wav;*.aiff;*.aif;*.mp3;*.m4a;*.mp4;*.aac");
+
+    activeFileChooser->launchAsync(juce::FileBrowserComponent::openMode, [this](const juce::FileChooser& chooser)
+    {
+        auto file = chooser.getResult();
+
+        if (file == juce::File())
+            return;
+
+        auto currentSelectedIndex = cueList.getSelectedIndex();
+
+        if (!juce::isPositiveAndBelow(currentSelectedIndex, cueList.getNumCues()))
+            return;
+
+        auto& cue = cueList.getCue(currentSelectedIndex);
+        cue.audioFile = file;
+
+        if (cue.name.isEmpty() || cue.name == utf8Text("新規キュー"))
+            cue.name = file.getFileNameWithoutExtension();
+
+        cueList.sendChangeMessage();
+    });
+}
+
+void CueEditorPanel::showColorPicker()
+{
+    auto selectedIndex = cueList.getSelectedIndex();
+
+    if (!juce::isPositiveAndBelow(selectedIndex, cueList.getNumCues()))
+        return;
+
+    auto colourSelector = std::make_unique<juce::ColourSelector>(
+        juce::ColourSelector::showColourAtTop | juce::ColourSelector::showSliders | juce::ColourSelector::showColourspace);
+
+    colourSelector->setCurrentColour(cueList.getCue(selectedIndex).colorLabel);
+    colourSelector->setSize(300, 300);
+    colourSelector->addChangeListener(this);
+
+    juce::CallOutBox::launchAsynchronously(std::move(colourSelector), colorButton.getScreenBounds(), nullptr);
+}

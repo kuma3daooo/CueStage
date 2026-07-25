@@ -1,0 +1,15 @@
+# ビルド成果物(JUCE本体もこの中にダウンロードされる)
+build/
+
+# インストーラの出力先
+dist/
+
+# Visual Studio / IDEの一時ファイル
+.vs/
+*.user
+out/
+CMakeSettings.json
+
+# OSの一時ファイル
+Thumbs.db
+Desktop.ini

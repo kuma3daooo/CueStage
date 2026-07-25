@@ -1,0 +1,59 @@
+#pragma once
+
+#include <JuceHeader.h>
+#include "Cue.h"
+
+// 1つのキューの再生を担当するクラス。
+// オーディオファイルの読み込み、フェードイン/フェードアウト、ループ再生を管理する。
+// AudioEngineが保持するMixerAudioSourceに入力ソースとして登録して使用する。
+class CuePlaybackVoice : public juce::AudioSource
+{
+public:
+    CuePlaybackVoice(const Cue& cueToPlay, juce::AudioFormatManager& formatManagerToUse,
+                      juce::TimeSliceThread& readAheadThreadToUse);
+    ~CuePlaybackVoice() override;
+
+    // オーディオファイルの読み込みに成功したかどうか
+    bool isValid() const;
+
+    void prepareToPlay(int samplesPerBlockExpected, double sampleRate) override;
+    void releaseResources() override;
+    void getNextAudioBlock(const juce::AudioSourceChannelInfo& bufferToFill) override;
+
+    // 再生を開始する(フェードイン時間が設定されていれば自動的にフェードインする)
+    void start();
+
+    // フェードアウトしながら停止する。fadeSecondsが0以下の場合は即座に停止する
+    void fadeOutAndStop(double fadeSeconds);
+
+    // 再生が完了し、AudioEngine側で破棄してよい状態かどうか
+    bool hasFinishedPlaying() const;
+
+    // 停止操作(fadeOutAndStop)によって終了したかどうか。
+    // falseのまま終了した場合は「最後まで自然に再生し終わった」ことを意味する。
+    bool wasStoppedManually() const { return stoppedManually; }
+
+    juce::String getCueId() const { return cueId; }
+    double getFadeOutSeconds() const { return fadeOutSeconds; }
+
+private:
+    void applyGainToBuffer(juce::AudioBuffer<float>& buffer);
+
+    juce::String cueId;
+    juce::String cueName;
+    double fadeInSeconds;
+    double fadeOutSeconds;
+    bool loopEnabled;
+    float targetGain;
+
+    std::unique_ptr<juce::AudioFormatReaderSource> readerSource;
+    juce::AudioTransportSource transportSource;
+
+    juce::LinearSmoothedValue<float> gainSmoother;
+    double currentSampleRate = 44100.0;
+    bool isFadingOutToStop = false;
+    bool finished = false;
+    bool stoppedManually = false;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(CuePlaybackVoice)
+};

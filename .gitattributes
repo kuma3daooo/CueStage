@@ -1,0 +1,28 @@
+# 改行コードの自動変換設定。
+# テキストファイルはリポジトリ内ではLFで統一し、チェックアウト時はOSに合わせる。
+* text=auto
+
+# ソースコード(UTF-8前提)
+*.cpp text
+*.h text
+*.md text
+CMakeLists.txt text
+
+# インストーラ定義
+*.iss text
+
+# Windowsのバッチファイルは必ずCRLFでチェックアウトする
+# (LFだとcmd.exeで正しく動作しない場合があるため)
+*.bat text eol=crlf
+
+# プロジェクトファイル(JSON形式)
+*.cuestage text
+
+# バイナリとして扱うファイル
+*.png binary
+*.jpg binary
+*.ico binary
+*.wav binary
+*.mp3 binary
+*.m4a binary
+*.exe binary
