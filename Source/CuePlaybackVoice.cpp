@@ -101,17 +101,33 @@ void CuePlaybackVoice::applyGainToBuffer(juce::AudioBuffer<float>& buffer)
     }
 }
 
-void CuePlaybackVoice::start()
+double CuePlaybackVoice::getCurrentPositionSeconds() const
+{
+    if (!isValid())
+        return 0.0;
+
+    return transportSource.getCurrentPosition();
+}
+
+void CuePlaybackVoice::start(double startPositionSeconds)
 {
     if (!isValid())
     {
         juce::Logger::writeToLog(
             utf8Text("CuePlaybackVoice::start: 無効な状態のキューを再生しようとしました。")
-            + " cueId=" + cueId + ", cueName=" + cueName);
+            + " cueId=" + cueId
+            + ", cueName=" + cueName
+            + ", startPositionSeconds=" + juce::String(startPositionSeconds, 3));
         return;
     }
 
-    transportSource.setPosition(0.0);
+    auto lengthSeconds = transportSource.getLengthInSeconds();
+    if (lengthSeconds > 0.0)
+        startPositionSeconds = juce::jlimit(0.0, lengthSeconds, startPositionSeconds);
+    else
+        startPositionSeconds = 0.0;
+
+    transportSource.setPosition(startPositionSeconds);
 
     if (fadeInSeconds > 0.0)
     {

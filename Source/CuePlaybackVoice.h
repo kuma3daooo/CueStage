@@ -20,8 +20,11 @@ public:
     void releaseResources() override;
     void getNextAudioBlock(const juce::AudioSourceChannelInfo& bufferToFill) override;
 
-    // 再生を開始する(フェードイン時間が設定されていれば自動的にフェードインする)
-    void start();
+    // 再生を開始する(フェードイン時間が設定されていれば自動的にフェードインする)。
+    // startPositionSeconds はファイル先頭からの開始位置(秒)。
+    void start(double startPositionSeconds = 0.0);
+
+    double getCurrentPositionSeconds() const;
 
     // フェードアウトしながら停止する。fadeSecondsが0以下の場合は即座に停止する
     void fadeOutAndStop(double fadeSeconds);

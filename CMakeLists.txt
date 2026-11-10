@@ -36,16 +36,21 @@ target_sources(CueStage PRIVATE
     Source/AudioEngine.cpp
     Source/CuePlaybackVoice.h
     Source/CuePlaybackVoice.cpp
+    Source/AudioFileDrop.h
     Source/CueListComponent.h
     Source/CueListComponent.cpp
     Source/CueEditorPanel.h
     Source/CueEditorPanel.cpp
     Source/WaveformDisplay.h
     Source/WaveformDisplay.cpp
+    Source/OpusAudioFormat.h
+    Source/OpusAudioFormat.cpp
     Source/AudioSettingsDialog.h
     Source/AudioSettingsDialog.cpp
     Source/ProjectFile.h
     Source/ProjectFile.cpp
+    Source/InterruptSettingsDialog.h
+    Source/InterruptSettingsDialog.cpp
 )
 
 if(WIN32)
@@ -92,6 +97,59 @@ else()
     target_compile_definitions(CueStage PRIVATE JUCE_ASIO=0)
 endif()
 
+# .opus 読み込み用。JUCE には Opus デコーダがないため、libogg / libopus / libopusfile を同梱する。
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+set(OPUS_BUILD_SHARED_LIBRARY OFF CACHE BOOL "" FORCE)
+set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+set(INSTALL_DOCS OFF CACHE BOOL "" FORCE)
+set(INSTALL_PKG_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+set(INSTALL_CMAKE_PACKAGE_MODULE OFF CACHE BOOL "" FORCE)
+
+# libogg 1.3.5 の CMake 要件が古く、新しい CMake ではそのままでは構成できない。
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+
+FetchContent_Declare(
+    ogg
+    GIT_REPOSITORY https://github.com/xiph/ogg.git
+    GIT_TAG v1.3.5
+    GIT_SHALLOW TRUE
+)
+FetchContent_Declare(
+    opus
+    GIT_REPOSITORY https://github.com/xiph/opus.git
+    GIT_TAG v1.5.2
+    GIT_SHALLOW TRUE
+)
+FetchContent_MakeAvailable(ogg opus)
+
+FetchContent_Declare(
+    opusfile
+    GIT_REPOSITORY https://github.com/xiph/opusfile.git
+    GIT_TAG v0.12
+    GIT_SHALLOW TRUE
+)
+FetchContent_GetProperties(opusfile)
+if(NOT opusfile_POPULATED)
+    FetchContent_Populate(opusfile)
+endif()
+
+add_library(cue_opusfile STATIC
+    ${opusfile_SOURCE_DIR}/src/info.c
+    ${opusfile_SOURCE_DIR}/src/internal.c
+    ${opusfile_SOURCE_DIR}/src/opusfile.c
+    ${opusfile_SOURCE_DIR}/src/stream.c
+)
+target_include_directories(cue_opusfile PUBLIC "${opusfile_SOURCE_DIR}/include")
+target_compile_definitions(cue_opusfile PRIVATE OP_DISABLE_HTTP)
+target_link_libraries(cue_opusfile PUBLIC ogg opus)
+
+if(MSVC)
+    set_property(TARGET ogg opus cue_opusfile PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_compile_options(cue_opusfile PRIVATE /wd4244 /wd4267 /wd4018)
+endif()
+
 target_link_libraries(CueStage PRIVATE
     juce::juce_audio_utils
     juce::juce_audio_devices
@@ -101,6 +159,7 @@ target_link_libraries(CueStage PRIVATE
     juce::juce_recommended_config_flags
     juce::juce_recommended_lto_flags
     juce::juce_recommended_warning_flags
+    cue_opusfile
 )
 
 # M4A/MP4/AAC読み込み用のWindows Media Foundation APIが必要とするライブラリ

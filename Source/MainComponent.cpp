@@ -1,15 +1,19 @@
 #include "MainComponent.h"
+#include "AudioFileDrop.h"
 #include "AudioSettingsDialog.h"
+#include "InterruptSettingsDialog.h"
+#include "OpusAudioFormat.h"
 #include "ProjectFile.h"
 #include "Utf8Text.h"
 #include "WindowsMediaFoundationAudioFormat.h"
 
 MainComponent::MainComponent()
     : audioEngine(formatManager),
-      cueListComponent(cueList, audioEngine),
+      cueListComponent(cueList, audioEngine, formatManager),
       cueEditorPanel(cueList, formatManager)
 {
     formatManager.registerBasicFormats();
+    formatManager.registerFormat(new OpusAudioFormat(), false);
 
 #if JUCE_WINDOWS
     // 標準のJUCEでは読み込めないM4A/MP4/AAC形式に対応するための追加フォーマット
@@ -23,6 +27,8 @@ MainComponent::MainComponent()
     addAndMakeVisible(playButton);
     addAndMakeVisible(stopButton);
     addAndMakeVisible(stopAllButton);
+    addAndMakeVisible(previousSongButton);
+    addAndMakeVisible(nextSongButton);
     addAndMakeVisible(addCueButton);
     addAndMakeVisible(addEmptyCueButton);
     addAndMakeVisible(removeCueButton);
@@ -30,11 +36,39 @@ MainComponent::MainComponent()
     addAndMakeVisible(saveButton);
     addAndMakeVisible(audioSettingsButton);
     addAndMakeVisible(keyMappingsButton);
+    addAndMakeVisible(randomToggle);
+    addAndMakeVisible(interruptButton);
+    addAndMakeVisible(interruptSettingsButton);
+    addAndMakeVisible(outputPairLabel);
+    addAndMakeVisible(outputPairCombo);
+    addAndMakeVisible(interruptStatusLabel);
+    addAndMakeVisible(nowPlayingLabel);
+    addAndMakeVisible(totalDurationLabel);
+
+    nowPlayingLabel.setOpaque(true);
+    nowPlayingLabel.setJustificationType(juce::Justification::centredLeft);
+    nowPlayingLabel.setColour(juce::Label::textColourId, juce::Colours::white);
+    nowPlayingLabel.setColour(juce::Label::backgroundColourId, juce::Colour(0xff143024));
+    nowPlayingLabel.setFont(juce::Font(juce::FontOptions(16.0f)));
+
+    totalDurationLabel.setOpaque(true);
+    totalDurationLabel.setJustificationType(juce::Justification::centredLeft);
+    totalDurationLabel.setColour(juce::Label::textColourId, juce::Colours::white);
+    totalDurationLabel.setColour(juce::Label::backgroundColourId, juce::Colour(0xff1a1a1a));
+    totalDurationLabel.setFont(juce::Font(15.0f));
+
+    interruptButton.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff8a2b2b));
+    interruptStatusLabel.setJustificationType(juce::Justification::centredLeft);
+    interruptStatusLabel.setColour(juce::Label::textColourId, juce::Colours::white);
+    outputPairLabel.setJustificationType(juce::Justification::centredRight);
+    outputPairLabel.setColour(juce::Label::textColourId, juce::Colours::white);
 
     goButton.onClick = [this] { goCue(); };
     playButton.onClick = [this] { playSelectedCue(); };
     stopButton.onClick = [this] { stopSelectedCue(); };
     stopAllButton.onClick = [this] { stopAllCues(); };
+    previousSongButton.onClick = [this] { playAdjacentSong(-1); };
+    nextSongButton.onClick = [this] { playAdjacentSong(1); };
     addCueButton.onClick = [this] { addCueFromFileChooser(); };
     addEmptyCueButton.onClick = [this] { addEmptyCue(); };
     removeCueButton.onClick = [this] { removeSelectedCue(); };
@@ -42,26 +76,50 @@ MainComponent::MainComponent()
     saveButton.onClick = [this] { saveProject(); };
     audioSettingsButton.onClick = [this] { AudioSettingsDialog::show(audioEngine.getDeviceManager()); };
     keyMappingsButton.onClick = [this] { showKeyMappingsEditor(); };
+    randomToggle.onClick = [this] { applyRandomPlaybackEnabled(randomToggle.getToggleState()); };
+    interruptButton.onClick = [this] { playForcedInterrupt(); };
+    interruptSettingsButton.onClick = [this] { showInterruptSettings(); };
+    outputPairCombo.onChange = [this]
+    {
+        if (updatingOutputPairSelector)
+            return;
+
+        auto pairIndex = outputPairCombo.getSelectedId() - 1;
+        auto errorMessage = audioEngine.setActiveOutputChannelPair(pairIndex);
+
+        if (errorMessage.isNotEmpty())
+        {
+            juce::AlertWindow::showMessageBoxAsync(
+                juce::AlertWindow::WarningIcon,
+                utf8Text("出力チャンネル"),
+                utf8Text("出力チャンネルを切り替えられませんでした。\n") + errorMessage);
+        }
+
+        audioEngine.saveDeviceState();
+        refreshOutputPairSelector();
+    };
 
     // ボタンをクリックしてもキーボードフォーカスを奪わないようにする
     // (クリック直後でもSpaceキー等のショートカットが常に効くようにするため)
     for (auto* button : { &goButton, &playButton, &stopButton, &stopAllButton,
+                          &previousSongButton, &nextSongButton,
                           &addCueButton, &addEmptyCueButton, &removeCueButton,
-                          &openButton, &saveButton, &audioSettingsButton, &keyMappingsButton })
+                          &openButton, &saveButton, &audioSettingsButton, &keyMappingsButton,
+                          &interruptButton, &interruptSettingsButton })
     {
         button->setMouseClickGrabsKeyboardFocus(false);
     }
+    randomToggle.setMouseClickGrabsKeyboardFocus(false);
+    outputPairCombo.setMouseClickGrabsKeyboardFocus(false);
 
     cueListComponent.onCuePlayRequested = [this](int index)
     {
-        cueList.setSelectedIndex(index);
-        goCue();
+        playCueAtIndex(index);
     };
 
-    // キューの再生が自然に終わったら自動継続(オートフォロー)を判定する
-    audioEngine.onCueFinished = [this](const juce::String& cueId)
+    audioEngine.onCueFinished = [this](const juce::String& cueId, bool stoppedManually)
     {
-        handleCueFinished(cueId);
+        handleCueFinished(cueId, stoppedManually);
     };
 
     // キーボードショートカット(コマンド)の登録と、保存済みキー割り当ての読み込み
@@ -70,13 +128,21 @@ MainComponent::MainComponent()
     loadKeyMappings();
     addKeyListener(commandManager.getKeyMappings());
     commandManager.getKeyMappings()->addChangeListener(this);
+    cueList.addChangeListener(this);
+    audioEngine.getDeviceManager().addChangeListener(this);
+    refreshInterruptStatus();
+    refreshOutputPairSelector();
+    refreshNowPlayingLabel();
+    totalDurationLabel.setText(cueListComponent.getTotalDurationText(), juce::dontSendNotification);
 
     setWantsKeyboardFocus(true);
-    setSize(1080, 680);
+    setSize(1320, 776);
 }
 
 MainComponent::~MainComponent()
 {
+    audioEngine.getDeviceManager().removeChangeListener(this);
+    cueList.removeChangeListener(this);
     commandManager.getKeyMappings()->removeChangeListener(this);
     saveKeyMappings();
 }
@@ -84,6 +150,74 @@ MainComponent::~MainComponent()
 void MainComponent::paint(juce::Graphics& g)
 {
     g.fillAll(juce::Colour(0xff232323));
+}
+
+void MainComponent::paintOverChildren(juce::Graphics& g)
+{
+    auto drawStatusBar = [&g](const juce::Label& label, juce::Colour backgroundColour)
+    {
+        auto bar = label.getBounds();
+        g.setColour(backgroundColour);
+        g.fillRect(bar);
+        g.setColour(juce::Colours::white);
+        g.setFont(juce::FontOptions(16.0f));
+        g.drawText(label.getText(), bar.reduced(8, 0), juce::Justification::centredLeft, true);
+    };
+
+    drawStatusBar(nowPlayingLabel, juce::Colour(0xff143024));
+    drawStatusBar(totalDurationLabel, juce::Colour(0xff1a1a1a));
+
+    if (fileDragActive)
+    {
+        g.setColour(juce::Colours::orange);
+        g.drawRect(getLocalBounds(), 3);
+    }
+}
+
+bool MainComponent::isInterestedInFileDrag(const juce::StringArray& files)
+{
+    return AudioFileDrop::dragContainsAudio(files);
+}
+
+void MainComponent::fileDragEnter(const juce::StringArray& files, int x, int y)
+{
+    juce::ignoreUnused(files, x, y);
+
+    if (fileDragActive)
+        return;
+
+    fileDragActive = true;
+    repaint();
+}
+
+void MainComponent::fileDragExit(const juce::StringArray& files)
+{
+    juce::ignoreUnused(files);
+
+    if (!fileDragActive)
+        return;
+
+    fileDragActive = false;
+    repaint();
+}
+
+void MainComponent::filesDropped(const juce::StringArray& files, int x, int y)
+{
+    juce::ignoreUnused(x, y);
+    fileDragActive = false;
+    repaint();
+
+    auto audioFiles = AudioFileDrop::collectAudioFiles(files);
+    if (audioFiles.isEmpty())
+    {
+        AudioFileDrop::notifyNoSupportedAudio("MainComponent::filesDropped", files);
+        return;
+    }
+
+    auto insertIndex = cueList.getNumCues();
+    AudioFileDrop::insertAudioCues(cueList, audioFiles, insertIndex);
+    cueList.setSelectedIndex(insertIndex);
+    cueList.sendChangeMessage();
 }
 
 void MainComponent::resized()
@@ -98,22 +232,47 @@ void MainComponent::resized()
     stopButton.setBounds(toolbar.removeFromLeft(64));
     toolbar.removeFromLeft(4);
     stopAllButton.setBounds(toolbar.removeFromLeft(76));
-    toolbar.removeFromLeft(16);
+    toolbar.removeFromLeft(8);
+    previousSongButton.setBounds(toolbar.removeFromLeft(84));
+    toolbar.removeFromLeft(4);
+    nextSongButton.setBounds(toolbar.removeFromLeft(84));
+    toolbar.removeFromLeft(12);
     addCueButton.setBounds(toolbar.removeFromLeft(92));
     toolbar.removeFromLeft(4);
     addEmptyCueButton.setBounds(toolbar.removeFromLeft(100));
     toolbar.removeFromLeft(4);
     removeCueButton.setBounds(toolbar.removeFromLeft(92));
-    toolbar.removeFromLeft(16);
-    openButton.setBounds(toolbar.removeFromLeft(60));
-    toolbar.removeFromLeft(4);
-    saveButton.setBounds(toolbar.removeFromLeft(60));
-    toolbar.removeFromLeft(16);
-    audioSettingsButton.setBounds(toolbar.removeFromLeft(104));
-    toolbar.removeFromLeft(4);
-    keyMappingsButton.setBounds(toolbar.removeFromLeft(104));
+
+    area.removeFromTop(4);
+
+    auto secondRow = area.removeFromTop(32);
+    randomToggle.setBounds(secondRow.removeFromLeft(110));
+    secondRow.removeFromLeft(4);
+    interruptButton.setBounds(secondRow.removeFromLeft(88));
+    secondRow.removeFromLeft(4);
+    interruptSettingsButton.setBounds(secondRow.removeFromLeft(120));
+    secondRow.removeFromLeft(12);
+    openButton.setBounds(secondRow.removeFromLeft(60));
+    secondRow.removeFromLeft(4);
+    saveButton.setBounds(secondRow.removeFromLeft(72));
+    secondRow.removeFromLeft(4);
+    audioSettingsButton.setBounds(secondRow.removeFromLeft(104));
+    secondRow.removeFromLeft(8);
+    keyMappingsButton.setBounds(secondRow.removeFromLeft(104));
+    secondRow.removeFromLeft(8);
+    outputPairLabel.setBounds(secondRow.removeFromLeft(40));
+    outputPairCombo.setBounds(secondRow.removeFromLeft(220));
+    secondRow.removeFromLeft(8);
+    interruptStatusLabel.setBounds(secondRow);
 
     area.removeFromTop(8);
+
+    auto totalBar = area.removeFromBottom(28);
+    totalDurationLabel.setBounds(totalBar);
+    area.removeFromBottom(4);
+    auto nowPlayingBar = area.removeFromBottom(32);
+    nowPlayingLabel.setBounds(nowPlayingBar);
+    area.removeFromBottom(6);
 
     auto editorArea = area.removeFromRight(360);
     area.removeFromRight(8);
@@ -144,7 +303,12 @@ void MainComponent::getAllCommands(juce::Array<juce::CommandID>& commands)
                         commandOpenProject,
                         commandSaveProject,
                         commandShowAudioSettings,
-                        commandShowKeyMappings });
+                        commandShowKeyMappings,
+                        commandToggleRandomPlayback,
+                        commandPlayForcedInterrupt,
+                        commandShowInterruptSettings,
+                        commandPlayPreviousSong,
+                        commandPlayNextSong });
 }
 
 void MainComponent::getCommandInfo(juce::CommandID commandID, juce::ApplicationCommandInfo& result)
@@ -247,6 +411,42 @@ void MainComponent::getCommandInfo(juce::CommandID commandID, juce::ApplicationC
             result.addDefaultKeypress('k', juce::ModifierKeys::commandModifier);
             break;
 
+        case commandToggleRandomPlayback:
+            result.setInfo(utf8Text("ランダム再生の切替"),
+                           utf8Text("Goと自動継続の行き先を、未再生のキューから無作為に選びます"),
+                           playbackCategory, 0);
+            result.addDefaultKeypress('r', juce::ModifierKeys());
+            break;
+
+        case commandPlayForcedInterrupt:
+            result.setInfo(utf8Text("強制割り込み"),
+                           utf8Text("再生中のキューをフェードアウトし、設定した割り込み曲を再生します"),
+                           playbackCategory, 0);
+            result.addDefaultKeypress('i', juce::ModifierKeys());
+            break;
+
+        case commandShowInterruptSettings:
+            result.setInfo(utf8Text("強制割り込みの設定"),
+                           utf8Text("割り込み曲を、キューまたはキュー外のファイルから設定します"),
+                           settingsCategory, 0);
+            break;
+
+        case commandPlayPreviousSong:
+            result.setInfo(utf8Text("前の曲"),
+                           utf8Text("再生中の曲を止めて、1つ前の曲を再生します。ランダム中は再生した順に戻ります"),
+                           playbackCategory, 0);
+            result.addDefaultKeypress(juce::KeyPress::leftKey, juce::ModifierKeys());
+            result.setActive(canPlayAdjacentSong(-1));
+            break;
+
+        case commandPlayNextSong:
+            result.setInfo(utf8Text("次の曲"),
+                           utf8Text("再生中の曲を止めて、次の曲を再生します。ランダム中は別の曲を無作為に再生します"),
+                           playbackCategory, 0);
+            result.addDefaultKeypress(juce::KeyPress::rightKey, juce::ModifierKeys());
+            result.setActive(canPlayAdjacentSong(1));
+            break;
+
         default:
             break;
     }
@@ -269,6 +469,13 @@ bool MainComponent::perform(const InvocationInfo& info)
         case commandSaveProject:       saveProject();            return true;
         case commandShowAudioSettings: AudioSettingsDialog::show(audioEngine.getDeviceManager()); return true;
         case commandShowKeyMappings:   showKeyMappingsEditor();  return true;
+        case commandToggleRandomPlayback:
+            applyRandomPlaybackEnabled(!cueList.isRandomPlaybackEnabled());
+            return true;
+        case commandPlayForcedInterrupt:  playForcedInterrupt();  return true;
+        case commandShowInterruptSettings: showInterruptSettings(); return true;
+        case commandPlayPreviousSong:     playAdjacentSong(-1);  return true;
+        case commandPlayNextSong:         playAdjacentSong(1);   return true;
         default:                       break;
     }
 
@@ -277,6 +484,30 @@ bool MainComponent::perform(const InvocationInfo& info)
 
 void MainComponent::changeListenerCallback(juce::ChangeBroadcaster* source)
 {
+    if (source == &cueList)
+    {
+        randomToggle.setToggleState(cueList.isRandomPlaybackEnabled(), juce::dontSendNotification);
+        prunePlayedCueIds();
+        refreshInterruptStatus();
+        refreshNowPlayingLabel();
+        totalDurationLabel.setText(cueListComponent.getTotalDurationText(), juce::dontSendNotification);
+        return;
+    }
+
+    if (source == &audioEngine.getDeviceManager())
+    {
+        juce::Component::SafePointer<MainComponent> safeThis(this);
+        juce::MessageManager::callAsync([safeThis]
+        {
+            if (safeThis == nullptr)
+                return;
+
+            safeThis->audioEngine.saveDeviceState();
+            safeThis->refreshOutputPairSelector();
+        });
+        return;
+    }
+
     // キー割り当てが変更されたら、その場でファイルへ保存する
     if (source == commandManager.getKeyMappings())
         saveKeyMappings();
@@ -341,25 +572,25 @@ void MainComponent::addCueFromFileChooser()
     activeFileChooser = std::make_unique<juce::FileChooser>(
         utf8Text("オーディオファイルを選択"),
         juce::File(),
-        "*.wav;*.aiff;*.aif;*.mp3;*.m4a;*.mp4;*.aac");
+        AudioFileDrop::chooserPattern());
 
     auto chooserFlags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectMultipleItems;
 
     activeFileChooser->launchAsync(chooserFlags, [this](const juce::FileChooser& chooser)
     {
-        auto selectedFiles = chooser.getResults();
+        juce::Array<juce::File> audioFiles;
 
-        for (auto& file : selectedFiles)
-        {
-            Cue newCue;
-            newCue.name = file.getFileNameWithoutExtension();
-            newCue.cueNumber = juce::String(cueList.getNumCues() + 1);
-            newCue.audioFile = file;
-            cueList.addCue(newCue);
-        }
+        for (auto& file : chooser.getResults())
+            if (AudioFileDrop::isSupportedAudioFile(file))
+                audioFiles.add(file);
 
-        if (!selectedFiles.isEmpty())
-            cueList.sendChangeMessage();
+        if (audioFiles.isEmpty())
+            return;
+
+        auto insertIndex = cueList.getNumCues();
+        AudioFileDrop::insertAudioCues(cueList, audioFiles, insertIndex);
+        cueList.setSelectedIndex(insertIndex);
+        cueList.sendChangeMessage();
     });
 }
 
@@ -389,28 +620,58 @@ void MainComponent::removeSelectedCue()
     }
 }
 
-bool MainComponent::startCuePlayback(const Cue& cue)
+bool MainComponent::startCuePlayback(const Cue& cue, double startPositionSeconds, bool notifyOnFailure, bool countInRandomCycle)
 {
-    if (audioEngine.playCue(cue))
-        return true;
+    if (audioEngine.playCue(cue, startPositionSeconds))
+    {
+        if (countInRandomCycle && cueList.isRandomPlaybackEnabled())
+        {
+            playedCueIdsThisCycle.addIfNotAlreadyThere(cue.id);
+            lastRandomCueId = cue.id;
+        }
 
-    juce::AlertWindow::showMessageBoxAsync(
-        juce::AlertWindow::WarningIcon,
-        utf8Text("再生エラー"),
-        utf8Text("キューの再生に失敗しました。オーディオファイルが存在し、対応形式か確認してください。\nキュー名: ") + cue.name
-            + utf8Text("\nファイル: ") + cue.audioFile.getFullPathName());
+        latestStartedCueId = cue.id;
+        recordRandomHistory(cue.id);
+        refreshNowPlayingLabel();
+        return true;
+    }
+
+    juce::Logger::writeToLog(
+        utf8Text("MainComponent::startCuePlayback: キューの再生に失敗しました。")
+        + " cueId=" + cue.id
+        + ", cueName=" + cue.name
+        + ", filePath=" + cue.audioFile.getFullPathName()
+        + ", startPositionSeconds=" + juce::String(startPositionSeconds, 3));
+
+    if (notifyOnFailure)
+    {
+        juce::AlertWindow::showMessageBoxAsync(
+            juce::AlertWindow::WarningIcon,
+            utf8Text("再生エラー"),
+            utf8Text("キューの再生に失敗しました。オーディオファイルが存在し、対応形式か確認してください。\nキュー名: ") + cue.name
+                + utf8Text("\nファイル: ") + cue.audioFile.getFullPathName());
+    }
 
     return false;
 }
 
 void MainComponent::goCue()
 {
+    if (cueList.getNumCues() <= 0)
+        return;
+
+    if (cueList.isRandomPlaybackEnabled())
+    {
+        playRandomCue(true);
+        return;
+    }
+
     auto selectedIndex = cueList.getSelectedIndex();
 
     if (!juce::isPositiveAndBelow(selectedIndex, cueList.getNumCues()))
         return;
 
-    if (!startCuePlayback(cueList.getCue(selectedIndex)))
+    if (!startCuePlayback(cueList.getCue(selectedIndex), 0.0, true, false))
         return;
 
     if (selectedIndex + 1 < cueList.getNumCues())
@@ -421,16 +682,116 @@ void MainComponent::goCue()
 
 void MainComponent::playSelectedCue()
 {
-    auto selectedIndex = cueList.getSelectedIndex();
+    playCueAtIndex(cueList.getSelectedIndex());
+}
 
-    if (!juce::isPositiveAndBelow(selectedIndex, cueList.getNumCues()))
-        return;
+bool MainComponent::playCueAtIndex(int index)
+{
+    if (!juce::isPositiveAndBelow(index, cueList.getNumCues()))
+        return false;
 
-    startCuePlayback(cueList.getCue(selectedIndex));
+    if (!startCuePlayback(cueList.getCue(index), 0.0, true, true))
+        return false;
+
+    cueList.setSelectedIndex(index);
+    cueList.sendChangeMessage();
+    return true;
+}
+
+int MainComponent::pickRandomUnplayedCueIndex()
+{
+    juce::Array<int> unplayedIndexes;
+
+    for (int index = 0; index < cueList.getNumCues(); ++index)
+        if (!playedCueIdsThisCycle.contains(cueList.getCue(index).id))
+            unplayedIndexes.add(index);
+
+    if (unplayedIndexes.isEmpty())
+    {
+        playedCueIdsThisCycle.clear();
+
+        for (int index = 0; index < cueList.getNumCues(); ++index)
+        {
+            if (cueList.getNumCues() > 1 && cueList.getCue(index).id == lastRandomCueId)
+                continue;
+
+            unplayedIndexes.add(index);
+        }
+    }
+
+    if (unplayedIndexes.isEmpty())
+        return -1;
+
+    return unplayedIndexes[randomGenerator.nextInt(unplayedIndexes.size())];
+}
+
+bool MainComponent::playRandomCue(bool moveSelectionToChosenCue)
+{
+    auto attemptCount = juce::jmax(1, cueList.getNumCues());
+
+    for (int attempt = 0; attempt < attemptCount; ++attempt)
+    {
+        auto index = pickRandomUnplayedCueIndex();
+
+        if (!juce::isPositiveAndBelow(index, cueList.getNumCues()))
+        {
+            juce::Logger::writeToLog(
+                utf8Text("MainComponent::playRandomCue: 再生できるキューがありません。numCues=")
+                + juce::String(cueList.getNumCues()));
+            return false;
+        }
+
+        const auto& cue = cueList.getCue(index);
+        auto isLastAttempt = attempt == attemptCount - 1;
+
+        if (!startCuePlayback(cue, 0.0, isLastAttempt, true))
+        {
+            playedCueIdsThisCycle.addIfNotAlreadyThere(cue.id);
+            continue;
+        }
+
+        if (moveSelectionToChosenCue)
+        {
+            cueList.setSelectedIndex(index);
+            cueList.sendChangeMessage();
+        }
+
+        return true;
+    }
+
+    return false;
+}
+
+void MainComponent::applyRandomPlaybackEnabled(bool shouldEnable)
+{
+    cueList.setRandomPlaybackEnabled(shouldEnable);
+    randomToggle.setToggleState(shouldEnable, juce::dontSendNotification);
+
+    playedCueIdsThisCycle.clear();
+    lastRandomCueId.clear();
+    randomPlaybackHistory.clear();
+    randomHistoryPosition = -1;
+
+    if (shouldEnable
+        && latestStartedCueId.isNotEmpty()
+        && audioEngine.isCuePlaying(latestStartedCueId)
+        && findCueIndexById(latestStartedCueId) >= 0)
+    {
+        randomPlaybackHistory.add(latestStartedCueId);
+        randomHistoryPosition = 0;
+    }
+
+    refreshNowPlayingLabel();
 }
 
 void MainComponent::stopSelectedCue()
 {
+    if (interruptSession.active)
+    {
+        audioEngine.stopCue(interruptSession.playbackCueId, true);
+        return;
+    }
+
     auto selectedIndex = cueList.getSelectedIndex();
 
     if (!juce::isPositiveAndBelow(selectedIndex, cueList.getNumCues()))
@@ -441,19 +802,529 @@ void MainComponent::stopSelectedCue()
 
 void MainComponent::stopAllCues()
 {
+    if (interruptSession.active)
+    {
+        interruptSession.resumeWhenFinished = false;
+        interruptSession.snapshots.clear();
+    }
+
+    audioEngine.stopAll(true);
+    refreshInterruptStatus();
+}
+
+bool MainComponent::tryBuildInterruptCue(Cue& interruptCue, juce::String& failureMessage) const
+{
+    switch (cueList.getInterruptSourceKind())
+    {
+        case CueList::InterruptSourceKind::none:
+            failureMessage = utf8Text("割り込み曲が未設定です。「割り込み設定」から、キューまたはファイルを指定してください。");
+            return false;
+
+        case CueList::InterruptSourceKind::cue:
+        {
+            auto* sourceCue = cueList.findCueById(cueList.getInterruptCueId());
+            if (sourceCue == nullptr)
+            {
+                failureMessage = utf8Text("割り込みに指定したキューが見つかりません。cueId=") + cueList.getInterruptCueId();
+                return false;
+            }
+
+            interruptCue = *sourceCue;
+            return true;
+        }
+
+        case CueList::InterruptSourceKind::file:
+        {
+            auto file = cueList.getInterruptFile();
+            if (!file.existsAsFile())
+            {
+                failureMessage = utf8Text("割り込みファイルが見つかりません。filePath=") + file.getFullPathName();
+                return false;
+            }
+
+            interruptCue = Cue();
+            interruptCue.id = "forced-interrupt-file";
+            interruptCue.name = file.getFileNameWithoutExtension();
+            interruptCue.audioFile = file;
+            interruptCue.autoAdvanceEnabled = false;
+            interruptCue.fadeInSeconds = 0.0;
+            interruptCue.fadeOutSeconds = 0.5;
+            interruptCue.loopEnabled = false;
+            return true;
+        }
+    }
+
+    failureMessage = utf8Text("MainComponent::tryBuildInterruptCue: 不明な割り込み種別です。");
+    return false;
+}
+
+juce::Array<AudioEngine::PlaybackSnapshot> MainComponent::captureSnapshotsForResume(const juce::String& interruptCueId) const
+{
+    auto snapshots = audioEngine.capturePlaybackSnapshots();
+
+    for (int index = snapshots.size(); --index >= 0;)
+        if (snapshots.getReference(index).cueId == interruptCueId)
+            snapshots.remove(index);
+
+    return snapshots;
+}
+
+void MainComponent::resumeSavedPlayback(const juce::Array<AudioEngine::PlaybackSnapshot>& snapshots)
+{
+    for (auto& snapshot : snapshots)
+    {
+        auto* cue = cueList.findCueById(snapshot.cueId);
+        if (cue == nullptr)
+        {
+            juce::Logger::writeToLog(
+                utf8Text("MainComponent::resumeSavedPlayback: 再開対象のキューが見つかりません。cueId=")
+                + snapshot.cueId);
+            continue;
+        }
+
+        if (snapshot.isWait)
+        {
+            if (snapshot.remainingWaitSeconds <= 0.05)
+                continue;
+
+            Cue waitCue = *cue;
+            waitCue.waitSeconds = snapshot.remainingWaitSeconds;
+            startCuePlayback(waitCue, 0.0, false, false);
+            continue;
+        }
+
+        startCuePlayback(*cue, snapshot.positionSeconds, false, false);
+    }
+}
+
+void MainComponent::playForcedInterrupt()
+{
+    Cue interruptCue;
+    juce::String failureMessage;
+
+    if (!tryBuildInterruptCue(interruptCue, failureMessage))
+    {
+        juce::Logger::writeToLog(utf8Text("MainComponent::playForcedInterrupt: ") + failureMessage);
+        juce::AlertWindow::showMessageBoxAsync(
+            juce::AlertWindow::WarningIcon,
+            utf8Text("強制割り込み"),
+            failureMessage);
+        return;
+    }
+
+    if (interruptCue.audioFile != juce::File())
+    {
+        std::unique_ptr<juce::AudioFormatReader> reader(formatManager.createReaderFor(interruptCue.audioFile));
+        if (reader == nullptr)
+        {
+            auto message = utf8Text("割り込み曲を読み込めませんでした。再生中のキューは止めていません。\nファイル: ")
+                + interruptCue.audioFile.getFullPathName();
+            juce::Logger::writeToLog(
+                utf8Text("MainComponent::playForcedInterrupt: ファイルを読み込めません。cueId=")
+                + interruptCue.id
+                + ", cueName=" + interruptCue.name
+                + ", filePath=" + interruptCue.audioFile.getFullPathName());
+            juce::AlertWindow::showMessageBoxAsync(
+                juce::AlertWindow::WarningIcon,
+                utf8Text("強制割り込み"),
+                message);
+            return;
+        }
+    }
+
+    if (!interruptSession.active)
+        interruptSession.snapshots = captureSnapshotsForResume(interruptCue.id);
+
+    interruptSession.active = true;
+    interruptSession.playbackCueId = interruptCue.id;
+    interruptSession.resumeWhenFinished = true;
+
+    audioEngine.stopAll(true);
+
+    if (!startCuePlayback(interruptCue, 0.0, true, false))
+    {
+        auto snapshots = interruptSession.snapshots;
+        interruptSession = {};
+        resumeSavedPlayback(snapshots);
+        refreshInterruptStatus();
+        return;
+    }
+
+    refreshInterruptStatus();
+}
+
+void MainComponent::showInterruptSettings()
+{
+    InterruptSettingsDialog::show(cueList);
+}
+
+void MainComponent::refreshInterruptStatus()
+{
+    juce::String configuredText;
+
+    switch (cueList.getInterruptSourceKind())
+    {
+        case CueList::InterruptSourceKind::none:
+            configuredText = utf8Text("割り込み: 未設定");
+            break;
+
+        case CueList::InterruptSourceKind::cue:
+        {
+            auto* cue = cueList.findCueById(cueList.getInterruptCueId());
+            configuredText = cue != nullptr
+                ? utf8Text("割り込み: ") + cue->cueNumber + " " + cue->name
+                : utf8Text("割り込み: 指定キューが見つかりません");
+            break;
+        }
+
+        case CueList::InterruptSourceKind::file:
+            configuredText = utf8Text("割り込み: ") + cueList.getInterruptFile().getFileName();
+            break;
+    }
+
+    if (interruptSession.active)
+        configuredText = utf8Text("割り込み再生中    ") + configuredText;
+
+    interruptStatusLabel.setText(configuredText, juce::dontSendNotification);
+}
+
+void MainComponent::prunePlayedCueIds()
+{
+    for (int index = playedCueIdsThisCycle.size(); --index >= 0;)
+    {
+        if (cueList.findCueById(playedCueIdsThisCycle[index]) == nullptr)
+            playedCueIdsThisCycle.remove(index);
+    }
+
+    if (lastRandomCueId.isNotEmpty() && cueList.findCueById(lastRandomCueId) == nullptr)
+        lastRandomCueId.clear();
+
+    juce::String currentHistoryId;
+
+    if (juce::isPositiveAndBelow(randomHistoryPosition, randomPlaybackHistory.size()))
+        currentHistoryId = randomPlaybackHistory[randomHistoryPosition];
+
+    for (int index = randomPlaybackHistory.size(); --index >= 0;)
+        if (cueList.findCueById(randomPlaybackHistory[index]) == nullptr)
+            randomPlaybackHistory.remove(index);
+
+    randomHistoryPosition = currentHistoryId.isEmpty()
+        ? -1
+        : randomPlaybackHistory.indexOf(currentHistoryId);
+}
+
+void MainComponent::playAdjacentSong(int offset)
+{
+    if (cueList.isRandomPlaybackEnabled())
+    {
+        playAdjacentRandomSong(offset);
+        return;
+    }
+
+    auto targetIndex = getAdjacentSongIndex(offset);
+
+    if (!juce::isPositiveAndBelow(targetIndex, cueList.getNumCues()))
+    {
+        juce::Logger::writeToLog(
+            utf8Text("MainComponent::playAdjacentSong: 移動先のキューがありません。")
+            + " offset=" + juce::String(offset)
+            + ", targetIndex=" + juce::String(targetIndex)
+            + ", numCues=" + juce::String(cueList.getNumCues()));
+        return;
+    }
+
+    stopForTrackChange();
+    playCueAtIndex(targetIndex);
+}
+
+void MainComponent::playAdjacentRandomSong(int offset)
+{
+    if (offset < 0)
+    {
+        if (randomHistoryPosition <= 0)
+        {
+            juce::Logger::writeToLog(
+                utf8Text("MainComponent::playAdjacentRandomSong: 戻れる曲がありません。historyPosition=")
+                + juce::String(randomHistoryPosition)
+                + ", historySize=" + juce::String(randomPlaybackHistory.size()));
+            return;
+        }
+
+        auto cueId = randomPlaybackHistory[randomHistoryPosition - 1];
+        auto targetIndex = findCueIndexById(cueId);
+
+        if (targetIndex < 0)
+        {
+            juce::Logger::writeToLog(
+                utf8Text("MainComponent::playAdjacentRandomSong: 履歴のキューが見つかりません。cueId=")
+                + cueId);
+            return;
+        }
+
+        auto savedPosition = randomHistoryPosition;
+        --randomHistoryPosition;
+        stopForTrackChange();
+
+        suppressRandomHistory = true;
+        auto played = playCueAtIndex(targetIndex);
+        suppressRandomHistory = false;
+
+        if (!played)
+            randomHistoryPosition = savedPosition;
+
+        refreshNowPlayingLabel();
+        return;
+    }
+
+    if (randomHistoryPosition >= 0 && randomHistoryPosition + 1 < randomPlaybackHistory.size())
+    {
+        auto cueId = randomPlaybackHistory[randomHistoryPosition + 1];
+        auto targetIndex = findCueIndexById(cueId);
+
+        if (targetIndex < 0)
+        {
+            juce::Logger::writeToLog(
+                utf8Text("MainComponent::playAdjacentRandomSong: 履歴の次のキューが見つかりません。cueId=")
+                + cueId);
+            return;
+        }
+
+        auto savedPosition = randomHistoryPosition;
+        ++randomHistoryPosition;
+        stopForTrackChange();
+
+        suppressRandomHistory = true;
+        auto played = playCueAtIndex(targetIndex);
+        suppressRandomHistory = false;
+
+        if (!played)
+            randomHistoryPosition = savedPosition;
+
+        refreshNowPlayingLabel();
+        return;
+    }
+
+    stopForTrackChange();
+
+    if (!playRandomCue(true))
+    {
+        juce::Logger::writeToLog(
+            utf8Text("MainComponent::playAdjacentRandomSong: 次のランダム曲を再生できません。numCues=")
+            + juce::String(cueList.getNumCues())
+            + ", playedCount=" + juce::String(playedCueIdsThisCycle.size()));
+    }
+}
+
+void MainComponent::stopForTrackChange()
+{
+    if (interruptSession.active)
+    {
+        interruptSession.resumeWhenFinished = false;
+        interruptSession.snapshots.clear();
+    }
+
     audioEngine.stopAll(true);
 }
 
-void MainComponent::handleCueFinished(const juce::String& cueId)
+int MainComponent::findCueIndexById(const juce::String& cueId) const
 {
-    // 終了したキューをリストから探す
+    for (int index = 0; index < cueList.getNumCues(); ++index)
+        if (cueList.getCue(index).id == cueId)
+            return index;
+
+    return -1;
+}
+
+int MainComponent::findPlaybackAnchorIndex() const
+{
+    if (latestStartedCueId.isNotEmpty())
+    {
+        for (int index = 0; index < cueList.getNumCues(); ++index)
+        {
+            if (cueList.getCue(index).id == latestStartedCueId
+                && audioEngine.isCuePlaying(latestStartedCueId))
+                return index;
+        }
+    }
+
+    for (int index = cueList.getNumCues(); --index >= 0;)
+        if (audioEngine.isCuePlaying(cueList.getCue(index).id))
+            return index;
+
+    return -1;
+}
+
+int MainComponent::getAdjacentSongIndex(int offset) const
+{
+    auto anchorIndex = findPlaybackAnchorIndex();
+
+    if (!juce::isPositiveAndBelow(anchorIndex, cueList.getNumCues()))
+        anchorIndex = cueList.getSelectedIndex();
+
+    if (!juce::isPositiveAndBelow(anchorIndex, cueList.getNumCues()))
+        return offset > 0 && cueList.getNumCues() > 0 ? 0 : -1;
+
+    auto targetIndex = anchorIndex + offset;
+    if (!juce::isPositiveAndBelow(targetIndex, cueList.getNumCues()))
+        return -1;
+
+    return targetIndex;
+}
+
+bool MainComponent::canPlayAdjacentSong(int offset) const
+{
+    if (cueList.getNumCues() <= 0)
+        return false;
+
+    if (cueList.isRandomPlaybackEnabled())
+    {
+        if (offset < 0)
+            return randomHistoryPosition > 0;
+
+        if (randomHistoryPosition >= 0 && randomHistoryPosition + 1 < randomPlaybackHistory.size())
+            return true;
+
+        return true;
+    }
+
+    return getAdjacentSongIndex(offset) >= 0;
+}
+
+void MainComponent::recordRandomHistory(const juce::String& cueId)
+{
+    if (suppressRandomHistory || !cueList.isRandomPlaybackEnabled() || cueId.isEmpty())
+        return;
+
+    if (findCueIndexById(cueId) < 0)
+        return;
+
+    while (randomPlaybackHistory.size() > randomHistoryPosition + 1)
+        randomPlaybackHistory.remove(randomPlaybackHistory.size() - 1);
+
+    if (randomHistoryPosition >= 0
+        && randomHistoryPosition < randomPlaybackHistory.size()
+        && randomPlaybackHistory[randomHistoryPosition] == cueId)
+        return;
+
+    randomPlaybackHistory.add(cueId);
+    randomHistoryPosition = randomPlaybackHistory.size() - 1;
+}
+
+void MainComponent::refreshNowPlayingLabel()
+{
+    juce::StringArray playingDescriptions;
+
+    for (int index = 0; index < cueList.getNumCues(); ++index)
+    {
+        const auto& cue = cueList.getCue(index);
+        if (audioEngine.isCuePlaying(cue.id))
+            playingDescriptions.add(describePlayingCue(cue));
+    }
+
+    if (interruptSession.active
+        && interruptSession.playbackCueId == "forced-interrupt-file"
+        && audioEngine.isCuePlaying(interruptSession.playbackCueId))
+    {
+        playingDescriptions.add(utf8Text("割り込み ") + cueList.getInterruptFile().getFileName());
+    }
+
+    auto text = playingDescriptions.isEmpty()
+        ? utf8Text("再生中: なし")
+        : utf8Text("再生中: ") + playingDescriptions.joinIntoString(utf8Text("    |    "));
+
+    nowPlayingLabel.setText(text, juce::dontSendNotification);
+    previousSongButton.setEnabled(canPlayAdjacentSong(-1));
+    nextSongButton.setEnabled(canPlayAdjacentSong(1));
+    repaint();
+}
+
+void MainComponent::refreshOutputPairSelector()
+{
+    updatingOutputPairSelector = true;
+    outputPairCombo.clear(juce::dontSendNotification);
+
+    auto pairCount = audioEngine.getOutputChannelPairCount();
+
+    if (pairCount <= 0)
+    {
+        outputPairCombo.addItem(utf8Text("出力なし"), 1);
+        outputPairCombo.setSelectedId(1, juce::dontSendNotification);
+        outputPairCombo.setEnabled(false);
+        updatingOutputPairSelector = false;
+        return;
+    }
+
+    for (int pairIndex = 0; pairIndex < pairCount; ++pairIndex)
+        outputPairCombo.addItem(audioEngine.getOutputChannelPairName(pairIndex), pairIndex + 1);
+
+    auto activePair = juce::jlimit(0, pairCount - 1, audioEngine.getActiveOutputChannelPair());
+    outputPairCombo.setSelectedId(activePair + 1, juce::dontSendNotification);
+    outputPairCombo.setEnabled(true);
+    updatingOutputPairSelector = false;
+}
+
+void MainComponent::updateWindowTitle()
+{
+    auto title = juce::String("CueStage");
+
+    if (currentProjectFile != juce::File())
+        title += " - " + currentProjectFile.getFileName();
+
+    if (auto* window = findParentComponentOfClass<juce::DocumentWindow>())
+        window->setName(title);
+}
+
+juce::String MainComponent::describePlayingCue(const Cue& cue) const
+{
+    auto text = cue.cueNumber + "  " + cue.name;
+
+    if (cue.audioFile != juce::File())
+        text += "    " + cue.audioFile.getFileName();
+    else
+        text += utf8Text("    (待機)");
+
+    return text;
+}
+
+void MainComponent::handleCueFinished(const juce::String& cueId, bool stoppedManually)
+{
+    struct RefreshWhenDone
+    {
+        MainComponent& owner;
+        ~RefreshWhenDone() { owner.refreshNowPlayingLabel(); }
+    };
+
+    RefreshWhenDone refreshWhenDone { *this };
+
+    if (interruptSession.active && cueId == interruptSession.playbackCueId)
+    {
+        if (audioEngine.isCuePlaying(cueId))
+            return;
+
+        auto snapshots = interruptSession.snapshots;
+        auto shouldResume = interruptSession.resumeWhenFinished;
+        interruptSession = {};
+        refreshInterruptStatus();
+
+        if (shouldResume)
+        {
+            audioEngine.stopAll(false);
+            resumeSavedPlayback(snapshots);
+        }
+
+        return;
+    }
+
+    if (stoppedManually || interruptSession.active)
+        return;
+
     int finishedIndex = -1;
 
-    for (int i = 0; i < cueList.getNumCues(); ++i)
+    for (int index = 0; index < cueList.getNumCues(); ++index)
     {
-        if (cueList.getCue(i).id == cueId)
+        if (cueList.getCue(index).id == cueId)
         {
-            finishedIndex = i;
+            finishedIndex = index;
             break;
         }
     }
@@ -466,14 +1337,20 @@ void MainComponent::handleCueFinished(const juce::String& cueId)
     if (!finishedCue.autoAdvanceEnabled)
         return;
 
+    if (cueList.isRandomPlaybackEnabled())
+    {
+        playedCueIdsThisCycle.addIfNotAlreadyThere(cueId);
+        lastRandomCueId = cueId;
+        playRandomCue(false);
+        return;
+    }
+
     auto nextIndex = finishedIndex + 1;
 
     if (nextIndex >= cueList.getNumCues())
         return;
 
-    // 次のキューを自動再生する(選択位置は動かさない)。
-    // 次のキューも自動継続がONなら、その終了時にさらに連鎖していく。
-    startCuePlayback(cueList.getCue(nextIndex));
+    startCuePlayback(cueList.getCue(nextIndex), 0.0, true, false);
 }
 
 void MainComponent::selectAdjacentCue(int offset)
@@ -499,23 +1376,59 @@ void MainComponent::saveProject()
         return;
     }
 
+    auto parentDirectory = currentProjectFile.getParentDirectory();
+
+    if (!parentDirectory.createDirectory())
+    {
+        juce::Logger::writeToLog(
+            utf8Text("MainComponent::saveProject: 保存先フォルダを作成できません。directory=")
+            + parentDirectory.getFullPathName());
+        juce::AlertWindow::showMessageBoxAsync(
+            juce::AlertWindow::WarningIcon,
+            utf8Text("保存エラー"),
+            utf8Text("保存先フォルダを作成できません。\ndirectory=") + parentDirectory.getFullPathName());
+        return;
+    }
+
     if (!ProjectFile::saveToFile(cueList, currentProjectFile))
     {
         juce::AlertWindow::showMessageBoxAsync(
             juce::AlertWindow::WarningIcon,
             utf8Text("保存エラー"),
             utf8Text("プロジェクトファイルの保存に失敗しました。\nfilePath=") + currentProjectFile.getFullPathName());
+        return;
     }
+
+    juce::Logger::writeToLog(
+        utf8Text("MainComponent::saveProject: 保存しました。filePath=")
+        + currentProjectFile.getFullPathName()
+        + ", numCues=" + juce::String(cueList.getNumCues()));
+    updateWindowTitle();
+    saveButton.setButtonText(utf8Text("保存済"));
+
+    juce::Component::SafePointer<MainComponent> safeThis(this);
+    juce::Timer::callAfterDelay(1200, [safeThis]
+    {
+        if (safeThis != nullptr)
+            safeThis->saveButton.setButtonText(utf8Text("保存"));
+    });
 }
 
 void MainComponent::saveProjectAs()
 {
+    auto suggestedFile = currentProjectFile != juce::File()
+        ? currentProjectFile
+        : juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+              .getChildFile(utf8Text("新規プロジェクト.cuestage"));
+
     activeFileChooser = std::make_unique<juce::FileChooser>(
         utf8Text("プロジェクトを保存"),
-        juce::File(),
+        suggestedFile,
         "*.cuestage");
 
-    auto chooserFlags = juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting;
+    auto chooserFlags = juce::FileBrowserComponent::saveMode
+        | juce::FileBrowserComponent::canSelectFiles
+        | juce::FileBrowserComponent::warnAboutOverwriting;
 
     activeFileChooser->launchAsync(chooserFlags, [this](const juce::FileChooser& chooser)
     {
@@ -549,6 +1462,7 @@ void MainComponent::openProject()
         if (ProjectFile::loadFromFile(cueList, file))
         {
             currentProjectFile = file;
+            updateWindowTitle();
         }
         else
         {

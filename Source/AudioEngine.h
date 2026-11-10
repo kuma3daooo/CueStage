@@ -17,15 +17,34 @@ public:
 
     juce::AudioDeviceManager& getDeviceManager() { return deviceManager; }
 
-    // 再生の開始に成功したかどうかを返す(オーディオファイルが無効な場合などはfalse)
-    bool playCue(const Cue& cue);
+    // 現在のデバイスが持つステレオペアの数。CH1-2 が 0、CH3-4 が 1。
+    int getOutputChannelPairCount() const;
+    int getActiveOutputChannelPair() const;
+    juce::String getOutputChannelPairName(int pairIndex) const;
+    // 失敗したときはエラーメッセージを返す。成功時は空文字。
+    juce::String setActiveOutputChannelPair(int pairIndex);
+    void saveDeviceState() const;
+
+    // 再生中のキューを、割り込み後に続きから戻すために保持する情報
+    struct PlaybackSnapshot
+    {
+        juce::String cueId;
+        bool isWait = false;
+        double positionSeconds = 0.0;
+        double remainingWaitSeconds = 0.0;
+    };
+
+    // 再生の開始に成功したかどうかを返す(オーディオファイルが無効な場合などはfalse)。
+    // startPositionSeconds はファイル先頭からの開始位置(秒)。待機キューでは使わない。
+    bool playCue(const Cue& cue, double startPositionSeconds = 0.0);
     void stopCue(const juce::String& cueId, bool useFadeOut);
     void stopAll(bool useFadeOut);
     bool isCuePlaying(const juce::String& cueId) const;
+    juce::Array<PlaybackSnapshot> capturePlaybackSnapshots() const;
 
-    // キューが停止操作によらず自然に再生し終わったときに、
-    // メッセージスレッド上で呼び出されるコールバック(自動継続の起点として使う)
-    std::function<void(const juce::String& cueId)> onCueFinished;
+    // キューの再生ボイスが終了したとき、メッセージスレッド上で呼び出される。
+    // stoppedManually が true のときは停止操作による終了。
+    std::function<void(const juce::String& cueId, bool stoppedManually)> onCueFinished;
 
 private:
     // 待機キュー(ファイル未設定のキュー)の再生中状態を表すエントリ
@@ -36,6 +55,8 @@ private:
     };
 
     void timerCallback() override;
+    void initialiseAudioDevice();
+    static juce::File getDeviceStateFile();
 
     juce::AudioFormatManager& formatManager;
     juce::AudioDeviceManager deviceManager;

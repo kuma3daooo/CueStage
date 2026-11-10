@@ -5,7 +5,8 @@
 #include "AudioEngine.h"
 
 // キュー一覧をテーブル形式で表示するコンポーネント。
-// 行クリックで選択、ダブルクリックで再生要求、ファイルのドラッグ&ドロップでキュー追加に対応する。
+// 行クリックで選択、ダブルクリックで再生要求、音源ファイルのドラッグ&ドロップで
+// ドロップ位置へのキュー追加に対応する。
 // また、再生中のキューが目で分かるよう、再生状態の表示を一定間隔で更新する。
 class CueListComponent : public juce::Component,
                           public juce::TableListBoxModel,
@@ -14,12 +15,15 @@ class CueListComponent : public juce::Component,
                           private juce::Timer
 {
 public:
-    CueListComponent(CueList& cueListToDisplay, AudioEngine& audioEngineToUse);
+    CueListComponent(CueList& cueListToDisplay, AudioEngine& audioEngineToUse,
+                     juce::AudioFormatManager& formatManagerToUse);
     ~CueListComponent() override;
 
     void resized() override;
+    juce::String getTotalDurationText() const;
 
     int getNumRows() override;
+    void paintOverChildren(juce::Graphics& g) override;
     void paintRowBackground(juce::Graphics& g, int rowNumber, int width, int height, bool rowIsSelected) override;
     void paintCell(juce::Graphics& g, int rowNumber, int columnId, int width, int height, bool rowIsSelected) override;
     void cellClicked(int rowNumber, int columnId, const juce::MouseEvent& event) override;
@@ -27,6 +31,9 @@ public:
     void selectedRowsChanged(int lastRowSelected) override;
 
     bool isInterestedInFileDrag(const juce::StringArray& files) override;
+    void fileDragEnter(const juce::StringArray& files, int x, int y) override;
+    void fileDragMove(const juce::StringArray& files, int x, int y) override;
+    void fileDragExit(const juce::StringArray& files) override;
     void filesDropped(const juce::StringArray& files, int x, int y) override;
 
     void changeListenerCallback(juce::ChangeBroadcaster* source) override;
@@ -44,15 +51,30 @@ private:
         gainColumn,
         fadeColumn,
         loopColumn,
-        autoAdvanceColumn
+        autoAdvanceColumn,
+        durationColumn
     };
 
     void refreshTableContent();
+    void rebuildDurations();
     void timerCallback() override;
+    int getDropInsertIndex(int x, int y) const;
+    void updateFileDragPosition(int x, int y);
+    static double readAudioFileDurationSeconds(juce::AudioFormatManager& formatManager, const juce::File& file);
+    static juce::String formatDuration(double durationSeconds);
+    juce::String signatureForCue(const Cue& cue) const;
 
     CueList& cueList;
     AudioEngine& audioEngine;
+    juce::AudioFormatManager& formatManager;
     juce::TableListBox table;
+    juce::String totalDurationText;
+    juce::Array<double> rowDurationSeconds;
+    juce::StringArray rowDurationSignatures;
+    double totalIncludedDurationSeconds = 0.0;
+    int unknownDurationCount = 0;
+    bool fileDragActive = false;
+    int dropInsertIndex = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(CueListComponent)
 };

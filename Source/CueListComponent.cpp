@@ -1,36 +1,127 @@
 #include "CueListComponent.h"
+#include "AudioFileDrop.h"
 #include "Utf8Text.h"
 
-namespace
-{
-    bool isSupportedAudioFile(const juce::File& file)
-    {
-        return file.hasFileExtension("wav;aiff;aif;mp3;m4a;mp4;aac");
-    }
-}
-
-CueListComponent::CueListComponent(CueList& cueListToDisplay, AudioEngine& audioEngineToUse)
+CueListComponent::CueListComponent(CueList& cueListToDisplay, AudioEngine& audioEngineToUse,
+                                   juce::AudioFormatManager& formatManagerToUse)
     : cueList(cueListToDisplay),
       audioEngine(audioEngineToUse),
+      formatManager(formatManagerToUse),
       table("cueListTable", this)
 {
     auto& header = table.getHeader();
     header.addColumn(utf8Text("再生"), playingColumn, 46);
     header.addColumn("#", cueNumberColumn, 40);
-    header.addColumn(utf8Text("名前"), nameColumn, 220);
+    header.addColumn(utf8Text("名前"), nameColumn, 160);
     header.addColumn(utf8Text("色"), colorColumn, 40);
     header.addColumn(utf8Text("ゲイン"), gainColumn, 80);
     header.addColumn(utf8Text("フェード"), fadeColumn, 130);
     header.addColumn(utf8Text("ループ"), loopColumn, 60);
     header.addColumn(utf8Text("自動"), autoAdvanceColumn, 48);
+    header.addColumn(utf8Text("長さ"), durationColumn, 72);
 
     table.setRowHeight(26);
     addAndMakeVisible(table);
 
     cueList.addChangeListener(this);
+    rebuildDurations();
 
     // 再生状態の表示(●マーク)を随時更新するためのタイマー(1秒間に15回)
     startTimerHz(15);
+}
+
+double CueListComponent::readAudioFileDurationSeconds(juce::AudioFormatManager& formatManager, const juce::File& file)
+{
+    std::unique_ptr<juce::AudioFormatReader> reader(formatManager.createReaderFor(file));
+
+    if (reader == nullptr || reader->sampleRate <= 0.0)
+    {
+        juce::Logger::writeToLog(
+            utf8Text("CueListComponent::readAudioFileDurationSeconds: 長さを取得できません。filePath=")
+            + file.getFullPathName());
+        return -1.0;
+    }
+
+    return static_cast<double>(reader->lengthInSamples) / reader->sampleRate;
+}
+
+juce::String CueListComponent::formatDuration(double durationSeconds)
+{
+    if (durationSeconds < 0.0)
+        return utf8Text("不明");
+
+    auto roundedSeconds = juce::roundToInt(durationSeconds);
+    if (roundedSeconds < 0)
+        roundedSeconds = 0;
+
+    auto hours = roundedSeconds / 3600;
+    auto minutes = (roundedSeconds / 60) % 60;
+    auto seconds = roundedSeconds % 60;
+
+    if (hours > 0)
+        return juce::String(hours) + ":"
+            + juce::String(minutes).paddedLeft('0', 2) + ":"
+            + juce::String(seconds).paddedLeft('0', 2);
+
+    return juce::String(minutes) + ":" + juce::String(seconds).paddedLeft('0', 2);
+}
+
+juce::String CueListComponent::signatureForCue(const Cue& cue) const
+{
+    if (cue.audioFile == juce::File())
+        return "wait:" + juce::String(cue.waitSeconds, 3);
+
+    return "file:" + cue.audioFile.getFullPathName()
+        + ":" + juce::String(cue.audioFile.getLastModificationTime().toMilliseconds());
+}
+
+void CueListComponent::rebuildDurations()
+{
+    juce::Array<double> newDurations;
+    juce::StringArray newSignatures;
+    double newTotalSeconds = 0.0;
+    int newUnknownCount = 0;
+
+    for (int index = 0; index < cueList.getNumCues(); ++index)
+    {
+        const auto& cue = cueList.getCue(index);
+        auto signature = signatureForCue(cue);
+        double durationSeconds = -1.0;
+
+        if (index < rowDurationSignatures.size()
+            && rowDurationSignatures[index] == signature
+            && index < rowDurationSeconds.size())
+        {
+            durationSeconds = rowDurationSeconds[index];
+        }
+        else if (cue.audioFile == juce::File())
+        {
+            durationSeconds = juce::jmax(0.0, cue.waitSeconds);
+        }
+        else
+        {
+            durationSeconds = readAudioFileDurationSeconds(formatManager, cue.audioFile);
+        }
+
+        newDurations.add(durationSeconds);
+        newSignatures.add(signature);
+
+        if (durationSeconds >= 0.0)
+            newTotalSeconds += durationSeconds;
+        else
+            ++newUnknownCount;
+    }
+
+    rowDurationSeconds = std::move(newDurations);
+    rowDurationSignatures = std::move(newSignatures);
+    totalIncludedDurationSeconds = newTotalSeconds;
+    unknownDurationCount = newUnknownCount;
+
+    auto totalText = utf8Text("合計 ") + formatDuration(totalIncludedDurationSeconds);
+    if (unknownDurationCount > 0)
+        totalText += utf8Text("    長さ不明 ") + juce::String(unknownDurationCount) + utf8Text(" 件は合計から除外");
+
+    totalDurationText = totalText;
 }
 
 CueListComponent::~CueListComponent()
@@ -46,6 +137,69 @@ void CueListComponent::timerCallback()
 void CueListComponent::resized()
 {
     table.setBounds(getLocalBounds());
+}
+
+void CueListComponent::paintOverChildren(juce::Graphics& g)
+{
+    if (!fileDragActive)
+        return;
+
+    auto bounds = getLocalBounds();
+    g.setColour(juce::Colours::orange);
+    g.drawRect(bounds, 2);
+
+    auto rowHeight = juce::jmax(1, table.getRowHeight());
+    auto lineY = table.getHeaderHeight()
+        + dropInsertIndex * rowHeight
+        - table.getViewport()->getViewPositionY();
+    lineY = juce::jlimit(table.getHeaderHeight(), getHeight(), lineY);
+
+    g.setColour(juce::Colours::white);
+    g.fillRect(0, lineY - 1, getWidth(), 3);
+
+    auto message = utf8Text("ドロップしてキューを追加");
+    auto textArea = bounds.withSizeKeepingCentre(juce::jmin(280, bounds.getWidth() - 16), 36);
+    g.setColour(juce::Colour(0xee1a1a1a));
+    g.fillRoundedRectangle(textArea.toFloat(), 6.0f);
+    g.setColour(juce::Colours::white);
+    g.setFont(16.0f);
+    g.drawFittedText(message, textArea, juce::Justification::centred, 1);
+}
+
+int CueListComponent::getDropInsertIndex(int x, int y) const
+{
+    juce::ignoreUnused(x);
+
+    auto headerHeight = table.getHeaderHeight();
+    if (y < headerHeight)
+        return 0;
+
+    auto rowHeight = juce::jmax(1, table.getRowHeight());
+    auto viewY = table.getViewport()->getViewPositionY();
+    auto contentY = y - headerHeight + viewY;
+    if (contentY < 0)
+        return 0;
+
+    auto row = contentY / rowHeight;
+    auto remainder = contentY % rowHeight;
+    auto insertIndex = row + (remainder > rowHeight / 2 ? 1 : 0);
+    return juce::jlimit(0, cueList.getNumCues(), insertIndex);
+}
+
+void CueListComponent::updateFileDragPosition(int x, int y)
+{
+    auto newIndex = getDropInsertIndex(x, y);
+    if (fileDragActive && newIndex == dropInsertIndex)
+        return;
+
+    fileDragActive = true;
+    dropInsertIndex = newIndex;
+    repaint();
+}
+
+juce::String CueListComponent::getTotalDurationText() const
+{
+    return totalDurationText;
 }
 
 int CueListComponent::getNumRows()
@@ -143,6 +297,15 @@ void CueListComponent::paintCell(juce::Graphics& g, int rowNumber, int columnId,
             }
             break;
 
+        case durationColumn:
+        {
+            auto durationSeconds = rowNumber < rowDurationSeconds.size()
+                ? rowDurationSeconds[rowNumber]
+                : -1.0;
+            g.drawText(formatDuration(durationSeconds), 4, 0, width - 8, height, juce::Justification::centredLeft);
+            break;
+        }
+
         default:
             break;
     }
@@ -180,42 +343,54 @@ void CueListComponent::selectedRowsChanged(int lastRowSelected)
 
 bool CueListComponent::isInterestedInFileDrag(const juce::StringArray& files)
 {
-    for (auto& path : files)
-        if (isSupportedAudioFile(juce::File(path)))
-            return true;
+    return AudioFileDrop::dragContainsAudio(files);
+}
 
-    return false;
+void CueListComponent::fileDragEnter(const juce::StringArray& files, int x, int y)
+{
+    juce::ignoreUnused(files);
+    updateFileDragPosition(x, y);
+}
+
+void CueListComponent::fileDragMove(const juce::StringArray& files, int x, int y)
+{
+    juce::ignoreUnused(files);
+    updateFileDragPosition(x, y);
+}
+
+void CueListComponent::fileDragExit(const juce::StringArray& files)
+{
+    juce::ignoreUnused(files);
+
+    if (!fileDragActive)
+        return;
+
+    fileDragActive = false;
+    repaint();
 }
 
 void CueListComponent::filesDropped(const juce::StringArray& files, int x, int y)
 {
-    juce::ignoreUnused(x, y);
+    auto insertIndex = getDropInsertIndex(x, y);
+    fileDragActive = false;
+    repaint();
 
-    bool anyCueAdded = false;
-
-    for (auto& path : files)
+    auto audioFiles = AudioFileDrop::collectAudioFiles(files);
+    if (audioFiles.isEmpty())
     {
-        juce::File file(path);
-
-        if (!isSupportedAudioFile(file))
-            continue;
-
-        Cue newCue;
-        newCue.name = file.getFileNameWithoutExtension();
-        newCue.cueNumber = juce::String(cueList.getNumCues() + 1);
-        newCue.audioFile = file;
-
-        cueList.addCue(newCue);
-        anyCueAdded = true;
+        AudioFileDrop::notifyNoSupportedAudio("CueListComponent::filesDropped", files);
+        return;
     }
 
-    if (anyCueAdded)
-        cueList.sendChangeMessage();
+    AudioFileDrop::insertAudioCues(cueList, audioFiles, insertIndex);
+    cueList.setSelectedIndex(insertIndex);
+    cueList.sendChangeMessage();
 }
 
 void CueListComponent::changeListenerCallback(juce::ChangeBroadcaster* source)
 {
     juce::ignoreUnused(source);
+    rebuildDurations();
     refreshTableContent();
 }
 

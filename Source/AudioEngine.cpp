@@ -5,14 +5,7 @@ AudioEngine::AudioEngine(juce::AudioFormatManager& formatManagerToUse)
     : formatManager(formatManagerToUse),
       readAheadThread("CueStage Audio Read-Ahead")
 {
-    auto initErrorMessage = deviceManager.initialiseWithDefaultDevices(0, 2);
-
-    if (initErrorMessage.isNotEmpty())
-    {
-        juce::Logger::writeToLog(
-            utf8Text("AudioEngine::AudioEngine: オーディオデバイスの初期化に失敗しました。")
-            + " errorMessage=" + initErrorMessage);
-    }
+    initialiseAudioDevice();
 
     readAheadThread.startThread();
 
@@ -42,7 +35,164 @@ AudioEngine::~AudioEngine()
     readAheadThread.stopThread(2000);
 }
 
-bool AudioEngine::playCue(const Cue& cue)
+juce::File AudioEngine::getDeviceStateFile()
+{
+    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+        .getChildFile("CueStage")
+        .getChildFile("audioDeviceState.xml");
+}
+
+void AudioEngine::initialiseAudioDevice()
+{
+    auto stateFile = getDeviceStateFile();
+    std::unique_ptr<juce::XmlElement> savedState;
+
+    if (stateFile.existsAsFile())
+        savedState = juce::XmlDocument::parse(stateFile);
+
+    juce::String initErrorMessage;
+
+    if (savedState != nullptr && savedState->hasTagName("DEVICESETUP"))
+        initErrorMessage = deviceManager.initialise(0, 2, savedState.get(), true);
+    else
+        initErrorMessage = deviceManager.initialiseWithDefaultDevices(0, 2);
+
+    if (initErrorMessage.isNotEmpty())
+    {
+        juce::Logger::writeToLog(
+            utf8Text("AudioEngine::initialiseAudioDevice: オーディオデバイスの初期化に失敗しました。")
+            + " errorMessage=" + initErrorMessage
+            + ", stateFile=" + stateFile.getFullPathName());
+    }
+}
+
+void AudioEngine::saveDeviceState() const
+{
+    auto file = getDeviceStateFile();
+
+    if (auto xml = deviceManager.createStateXml())
+    {
+        auto parent = file.getParentDirectory();
+
+        if (!parent.createDirectory())
+        {
+            juce::Logger::writeToLog(
+                utf8Text("AudioEngine::saveDeviceState: 設定フォルダを作成できません。directory=")
+                + parent.getFullPathName());
+            return;
+        }
+
+        if (!xml->writeTo(file))
+        {
+            juce::Logger::writeToLog(
+                utf8Text("AudioEngine::saveDeviceState: オーディオ設定の保存に失敗しました。filePath=")
+                + file.getFullPathName());
+        }
+    }
+}
+
+int AudioEngine::getOutputChannelPairCount() const
+{
+    auto* device = deviceManager.getCurrentAudioDevice();
+
+    if (device == nullptr)
+        return 0;
+
+    auto channelCount = device->getOutputChannelNames().size();
+
+    if (channelCount <= 0)
+        return 0;
+
+    return (channelCount + 1) / 2;
+}
+
+int AudioEngine::getActiveOutputChannelPair() const
+{
+    juce::AudioDeviceManager::AudioDeviceSetup setup;
+    deviceManager.getAudioDeviceSetup(setup);
+    auto firstChannel = setup.outputChannels.findNextSetBit(0);
+
+    if (firstChannel < 0)
+        return 0;
+
+    return firstChannel / 2;
+}
+
+juce::String AudioEngine::getOutputChannelPairName(int pairIndex) const
+{
+    auto firstChannel = pairIndex * 2;
+    auto secondChannel = firstChannel + 1;
+    auto label = "CH" + juce::String(firstChannel + 1) + "-" + juce::String(secondChannel + 1);
+
+    auto* device = deviceManager.getCurrentAudioDevice();
+
+    if (device == nullptr)
+        return label;
+
+    auto names = device->getOutputChannelNames();
+
+    if (juce::isPositiveAndBelow(firstChannel, names.size()))
+    {
+        label += "  " + names[firstChannel];
+
+        if (juce::isPositiveAndBelow(secondChannel, names.size()))
+            label += " + " + names[secondChannel];
+    }
+
+    return label;
+}
+
+juce::String AudioEngine::setActiveOutputChannelPair(int pairIndex)
+{
+    auto* device = deviceManager.getCurrentAudioDevice();
+
+    if (device == nullptr)
+    {
+        auto message = utf8Text("AudioEngine::setActiveOutputChannelPair: オーディオデバイスが開いていません。pairIndex=")
+            + juce::String(pairIndex);
+        juce::Logger::writeToLog(message);
+        return message;
+    }
+
+    auto channelCount = device->getOutputChannelNames().size();
+    auto firstChannel = pairIndex * 2;
+
+    if (firstChannel < 0 || firstChannel >= channelCount)
+    {
+        auto message = utf8Text("AudioEngine::setActiveOutputChannelPair: チャンネル範囲外です。pairIndex=")
+            + juce::String(pairIndex)
+            + ", firstChannel=" + juce::String(firstChannel)
+            + ", channelCount=" + juce::String(channelCount)
+            + ", deviceName=" + device->getName();
+        juce::Logger::writeToLog(message);
+        return message;
+    }
+
+    juce::AudioDeviceManager::AudioDeviceSetup setup;
+    deviceManager.getAudioDeviceSetup(setup);
+    setup.useDefaultOutputChannels = false;
+    setup.outputChannels.clear();
+    setup.outputChannels.setBit(firstChannel, true);
+
+    if (firstChannel + 1 < channelCount)
+        setup.outputChannels.setBit(firstChannel + 1, true);
+
+    auto errorMessage = deviceManager.setAudioDeviceSetup(setup, true);
+
+    if (errorMessage.isNotEmpty())
+    {
+        juce::Logger::writeToLog(
+            utf8Text("AudioEngine::setActiveOutputChannelPair: 出力チャンネルの切り替えに失敗しました。pairIndex=")
+            + juce::String(pairIndex)
+            + ", channels=" + setup.outputChannels.toString(2)
+            + ", deviceName=" + device->getName()
+            + ", errorMessage=" + errorMessage);
+    }
+
+    return errorMessage;
+}
+
+bool AudioEngine::playCue(const Cue& cue, double startPositionSeconds)
 {
     // オーディオファイル未設定のキューは「待機キュー」として扱い、
     // 指定秒数だけ再生中の状態を維持したあと自然終了させる
@@ -63,7 +213,8 @@ bool AudioEngine::playCue(const Cue& cue)
             utf8Text("AudioEngine::playCue: キューの再生に失敗しました(ファイルを読み込めません)。")
             + " cueId=" + cue.id +
             ", cueName=" + cue.name +
-            ", filePath=" + cue.audioFile.getFullPathName());
+            ", filePath=" + cue.audioFile.getFullPathName()
+            + ", startPositionSeconds=" + juce::String(startPositionSeconds, 3));
         return false;
     }
 
@@ -76,8 +227,39 @@ bool AudioEngine::playCue(const Cue& cue)
 
     // addInputSourceを呼ぶとmixer側の現在のサンプルレートでprepareToPlayが自動的に呼ばれる
     mixer.addInputSource(voicePointer, false);
-    voicePointer->start();
+    voicePointer->start(startPositionSeconds);
     return true;
+}
+
+juce::Array<AudioEngine::PlaybackSnapshot> AudioEngine::capturePlaybackSnapshots() const
+{
+    const juce::ScopedLock lock(voicesLock);
+    juce::Array<PlaybackSnapshot> snapshots;
+
+    for (auto* voice : activeVoices)
+    {
+        if (voice->hasFinishedPlaying())
+            continue;
+
+        PlaybackSnapshot snapshot;
+        snapshot.cueId = voice->getCueId();
+        snapshot.isWait = false;
+        snapshot.positionSeconds = voice->getCurrentPositionSeconds();
+        snapshots.add(snapshot);
+    }
+
+    auto nowMs = juce::Time::getMillisecondCounterHiRes();
+
+    for (auto& wait : pendingWaits)
+    {
+        PlaybackSnapshot snapshot;
+        snapshot.cueId = wait.cueId;
+        snapshot.isWait = true;
+        snapshot.remainingWaitSeconds = juce::jmax(0.0, (wait.endTimeMs - nowMs) / 1000.0);
+        snapshots.add(snapshot);
+    }
+
+    return snapshots;
 }
 
 void AudioEngine::stopCue(const juce::String& cueId, bool useFadeOut)
@@ -124,6 +306,7 @@ bool AudioEngine::isCuePlaying(const juce::String& cueId) const
 void AudioEngine::timerCallback()
 {
     juce::StringArray naturallyFinishedCueIds;
+    juce::StringArray manuallyFinishedCueIds;
 
     {
         const juce::ScopedLock lock(voicesLock);
@@ -134,7 +317,9 @@ void AudioEngine::timerCallback()
 
             if (voice->hasFinishedPlaying())
             {
-                if (!voice->wasStoppedManually())
+                if (voice->wasStoppedManually())
+                    manuallyFinishedCueIds.add(voice->getCueId());
+                else
                     naturallyFinishedCueIds.add(voice->getCueId());
 
                 mixer.removeInputSource(voice);
@@ -155,7 +340,12 @@ void AudioEngine::timerCallback()
     }
 
     // コールバック内から再度playCue等が呼ばれる可能性があるため、ロック解放後に通知する
-    for (auto& cueId : naturallyFinishedCueIds)
-        if (onCueFinished != nullptr)
-            onCueFinished(cueId);
+    if (onCueFinished != nullptr)
+    {
+        for (auto& cueId : naturallyFinishedCueIds)
+            onCueFinished(cueId, false);
+
+        for (auto& cueId : manuallyFinishedCueIds)
+            onCueFinished(cueId, true);
+    }
 }

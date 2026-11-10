@@ -1,4 +1,5 @@
 #include "CueEditorPanel.h"
+#include "AudioFileDrop.h"
 
 CueEditorPanel::CueEditorPanel(CueList& cueListToEdit, juce::AudioFormatManager& formatManagerToUse)
     : cueList(cueListToEdit),
@@ -121,6 +122,95 @@ void CueEditorPanel::resized()
     waveformDisplay.setBounds(area.removeFromTop(140));
 }
 
+void CueEditorPanel::paintOverChildren(juce::Graphics& g)
+{
+    if (!fileDragActive)
+        return;
+
+    auto bounds = getLocalBounds();
+    g.setColour(juce::Colours::orange.withAlpha(0.16f));
+    g.fillRect(bounds);
+    g.setColour(juce::Colours::orange);
+    g.drawRect(bounds, 2);
+
+    auto hasSelection = juce::isPositiveAndBelow(cueList.getSelectedIndex(), cueList.getNumCues());
+    auto message = hasSelection
+        ? utf8Text("ドロップして選択中のキューに音源を設定")
+        : utf8Text("ドロップしてキューを追加");
+
+    auto textArea = bounds.withSizeKeepingCentre(juce::jmin(360, bounds.getWidth() - 16), 44);
+    g.setColour(juce::Colour(0xee1a1a1a));
+    g.fillRoundedRectangle(textArea.toFloat(), 6.0f);
+    g.setColour(juce::Colours::white);
+    g.setFont(15.0f);
+    g.drawFittedText(message, textArea.reduced(8, 4), juce::Justification::centred, 2);
+}
+
+bool CueEditorPanel::isInterestedInFileDrag(const juce::StringArray& files)
+{
+    return AudioFileDrop::dragContainsAudio(files);
+}
+
+void CueEditorPanel::fileDragEnter(const juce::StringArray& files, int x, int y)
+{
+    juce::ignoreUnused(files, x, y);
+
+    if (fileDragActive)
+        return;
+
+    fileDragActive = true;
+    repaint();
+}
+
+void CueEditorPanel::fileDragExit(const juce::StringArray& files)
+{
+    juce::ignoreUnused(files);
+
+    if (!fileDragActive)
+        return;
+
+    fileDragActive = false;
+    repaint();
+}
+
+void CueEditorPanel::filesDropped(const juce::StringArray& files, int x, int y)
+{
+    juce::ignoreUnused(x, y);
+    fileDragActive = false;
+    repaint();
+
+    auto audioFiles = AudioFileDrop::collectAudioFiles(files);
+    if (audioFiles.isEmpty())
+    {
+        AudioFileDrop::notifyNoSupportedAudio("CueEditorPanel::filesDropped", files);
+        return;
+    }
+
+    auto selectedIndex = cueList.getSelectedIndex();
+    if (!juce::isPositiveAndBelow(selectedIndex, cueList.getNumCues()))
+    {
+        auto insertIndex = cueList.getNumCues();
+        AudioFileDrop::insertAudioCues(cueList, audioFiles, insertIndex);
+        cueList.setSelectedIndex(insertIndex);
+        cueList.sendChangeMessage();
+        return;
+    }
+
+    AudioFileDrop::assignAudioFile(cueList.getCue(selectedIndex), audioFiles.getReference(0));
+
+    if (audioFiles.size() > 1)
+    {
+        juce::Array<juce::File> remainingFiles;
+        for (int index = 1; index < audioFiles.size(); ++index)
+            remainingFiles.add(audioFiles.getReference(index));
+
+        AudioFileDrop::insertAudioCues(cueList, remainingFiles, selectedIndex + 1);
+    }
+
+    cueList.setSelectedIndex(selectedIndex);
+    cueList.sendChangeMessage();
+}
+
 void CueEditorPanel::changeListenerCallback(juce::ChangeBroadcaster* source)
 {
     if (source == &cueList)
@@ -214,7 +304,7 @@ void CueEditorPanel::browseForAudioFile()
     activeFileChooser = std::make_unique<juce::FileChooser>(
         utf8Text("オーディオファイルを選択"),
         juce::File(),
-        "*.wav;*.aiff;*.aif;*.mp3;*.m4a;*.mp4;*.aac");
+        AudioFileDrop::chooserPattern());
 
     activeFileChooser->launchAsync(juce::FileBrowserComponent::openMode, [this](const juce::FileChooser& chooser)
     {
@@ -228,12 +318,7 @@ void CueEditorPanel::browseForAudioFile()
         if (!juce::isPositiveAndBelow(currentSelectedIndex, cueList.getNumCues()))
             return;
 
-        auto& cue = cueList.getCue(currentSelectedIndex);
-        cue.audioFile = file;
-
-        if (cue.name.isEmpty() || cue.name == utf8Text("新規キュー"))
-            cue.name = file.getFileNameWithoutExtension();
-
+        AudioFileDrop::assignAudioFile(cueList.getCue(currentSelectedIndex), file);
         cueList.sendChangeMessage();
     });
 }
