@@ -36,11 +36,28 @@ public:
 
     // 再生の開始に成功したかどうかを返す(オーディオファイルが無効な場合などはfalse)。
     // startPositionSeconds はファイル先頭からの開始位置(秒)。待機キューでは使わない。
-    bool playCue(const Cue& cue, double startPositionSeconds = 0.0);
+    // fadeInOverrideSeconds が 0 以上のときは、その秒数で無音から再生を始める。
+    bool playCue(const Cue& cue, double startPositionSeconds = 0.0, double fadeInOverrideSeconds = -1.0);
+    // 鳴っているキューの音量を、再生位置を保ったまま設定音量まで上げる。鳴っていなければ false。
+    bool fadeInPlayingCue(const juce::String& cueId, double fadeSeconds);
+    // 鳴っているキューを指定秒数で無音にし、終わったら止める。
+    void fadeOutPlayingCue(const juce::String& cueId, double fadeSeconds);
+    // 再生中ボイスが次の停止で使うフェード秒だけを更新する。進行中の音量変化は変えない。
+    void updatePlayingCueFadeDurations(const juce::String& cueId, double fadeInSeconds, double fadeOutSeconds);
     void stopCue(const juce::String& cueId, bool useFadeOut);
     void stopAll(bool useFadeOut);
     bool isCuePlaying(const juce::String& cueId) const;
     juce::Array<PlaybackSnapshot> capturePlaybackSnapshots() const;
+
+    struct PlaybackProgress
+    {
+        juce::String cueId;
+        double positionSeconds = 0.0;
+        double lengthSeconds = 0.0;
+        bool isWait = false;
+    };
+
+    juce::Array<PlaybackProgress> getPlaybackProgress() const;
 
     // キューの再生ボイスが終了したとき、メッセージスレッド上で呼び出される。
     // stoppedManually が true のときは停止操作による終了。
@@ -51,6 +68,7 @@ private:
     struct PendingWait
     {
         juce::String cueId;
+        double startTimeMs;
         double endTimeMs; // juce::Time::getMillisecondCounterHiRes()基準の終了予定時刻
     };
 

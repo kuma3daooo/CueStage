@@ -21,6 +21,7 @@ public:
 
     void resized() override;
     juce::String getTotalDurationText() const;
+    static juce::String formatDuration(double durationSeconds);
 
     int getNumRows() override;
     void paintOverChildren(juce::Graphics& g) override;
@@ -61,7 +62,6 @@ private:
     int getDropInsertIndex(int x, int y) const;
     void updateFileDragPosition(int x, int y);
     static double readAudioFileDurationSeconds(juce::AudioFormatManager& formatManager, const juce::File& file);
-    static juce::String formatDuration(double durationSeconds);
     juce::String signatureForCue(const Cue& cue) const;
 
     CueList& cueList;

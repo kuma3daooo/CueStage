@@ -1,5 +1,6 @@
 #include "MainComponent.h"
 #include "AudioFileDrop.h"
+#include "AppSettingsDialog.h"
 #include "AudioSettingsDialog.h"
 #include "InterruptSettingsDialog.h"
 #include "OpusAudioFormat.h"
@@ -34,13 +35,11 @@ MainComponent::MainComponent()
     addAndMakeVisible(removeCueButton);
     addAndMakeVisible(openButton);
     addAndMakeVisible(saveButton);
-    addAndMakeVisible(audioSettingsButton);
-    addAndMakeVisible(keyMappingsButton);
+    addAndMakeVisible(settingsButton);
     addAndMakeVisible(randomToggle);
+    addAndMakeVisible(fadeInButton);
+    addAndMakeVisible(fadeOutButton);
     addAndMakeVisible(interruptButton);
-    addAndMakeVisible(interruptSettingsButton);
-    addAndMakeVisible(outputPairLabel);
-    addAndMakeVisible(outputPairCombo);
     addAndMakeVisible(interruptStatusLabel);
     addAndMakeVisible(nowPlayingLabel);
     addAndMakeVisible(totalDurationLabel);
@@ -57,6 +56,23 @@ MainComponent::MainComponent()
     totalDurationLabel.setColour(juce::Label::backgroundColourId, juce::Colour(0xff1a1a1a));
     totalDurationLabel.setFont(juce::Font(15.0f));
 
+    toolbarFadeInLabel.setJustificationType(juce::Justification::centredRight);
+    toolbarFadeInLabel.setColour(juce::Label::textColourId, juce::Colours::white);
+    toolbarFadeOutLabel.setJustificationType(juce::Justification::centredRight);
+    toolbarFadeOutLabel.setColour(juce::Label::textColourId, juce::Colours::white);
+
+    for (auto* slider : { &toolbarFadeInSlider, &toolbarFadeOutSlider })
+    {
+        slider->setRange(0.0, 30.0, 0.1);
+        slider->setValue(2.0, juce::dontSendNotification);
+        slider->setTextValueSuffix(" s");
+        slider->setSliderStyle(juce::Slider::LinearHorizontal);
+        slider->setTextBoxStyle(juce::Slider::TextBoxRight, false, 64, 22);
+        slider->setMouseClickGrabsKeyboardFocus(false);
+        slider->onValueChange = [this] { refreshFadeButtonTexts(); };
+    }
+    refreshFadeButtonTexts();
+
     interruptButton.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff8a2b2b));
     interruptStatusLabel.setJustificationType(juce::Justification::centredLeft);
     interruptStatusLabel.setColour(juce::Label::textColourId, juce::Colours::white);
@@ -67,6 +83,9 @@ MainComponent::MainComponent()
     playButton.onClick = [this] { playSelectedCue(); };
     stopButton.onClick = [this] { stopSelectedCue(); };
     stopAllButton.onClick = [this] { stopAllCues(); };
+    fadeInButton.onClick = [this] { fadeInSelectedCue(); };
+    fadeOutButton.onClick = [this] { fadeOutSelectedCue(); };
+    applyFadeButton.onClick = [this] { applyFadeTimesToAllCues(); };
     previousSongButton.onClick = [this] { playAdjacentSong(-1); };
     nextSongButton.onClick = [this] { playAdjacentSong(1); };
     addCueButton.onClick = [this] { addCueFromFileChooser(); };
@@ -74,6 +93,7 @@ MainComponent::MainComponent()
     removeCueButton.onClick = [this] { removeSelectedCue(); };
     openButton.onClick = [this] { openProject(); };
     saveButton.onClick = [this] { saveProject(); };
+    settingsButton.onClick = [this] { showAppSettings(); };
     audioSettingsButton.onClick = [this] { AudioSettingsDialog::show(audioEngine.getDeviceManager()); };
     keyMappingsButton.onClick = [this] { showKeyMappingsEditor(); };
     randomToggle.onClick = [this] { applyRandomPlaybackEnabled(randomToggle.getToggleState()); };
@@ -104,8 +124,10 @@ MainComponent::MainComponent()
     for (auto* button : { &goButton, &playButton, &stopButton, &stopAllButton,
                           &previousSongButton, &nextSongButton,
                           &addCueButton, &addEmptyCueButton, &removeCueButton,
-                          &openButton, &saveButton, &audioSettingsButton, &keyMappingsButton,
-                          &interruptButton, &interruptSettingsButton })
+                          &openButton, &saveButton, &settingsButton,
+                          &interruptButton, &interruptSettingsButton,
+                          &fadeInButton, &fadeOutButton, &applyFadeButton,
+                          &audioSettingsButton, &keyMappingsButton })
     {
         button->setMouseClickGrabsKeyboardFocus(false);
     }
@@ -134,6 +156,7 @@ MainComponent::MainComponent()
     refreshOutputPairSelector();
     refreshNowPlayingLabel();
     totalDurationLabel.setText(cueListComponent.getTotalDurationText(), juce::dontSendNotification);
+    startTimerHz(4);
 
     setWantsKeyboardFocus(true);
     setSize(1320, 776);
@@ -141,6 +164,7 @@ MainComponent::MainComponent()
 
 MainComponent::~MainComponent()
 {
+    stopTimer();
     audioEngine.getDeviceManager().removeChangeListener(this);
     cueList.removeChangeListener(this);
     commandManager.getKeyMappings()->removeChangeListener(this);
@@ -164,7 +188,24 @@ void MainComponent::paintOverChildren(juce::Graphics& g)
         g.drawText(label.getText(), bar.reduced(8, 0), juce::Justification::centredLeft, true);
     };
 
-    drawStatusBar(nowPlayingLabel, juce::Colour(0xff143024));
+    auto nowPlayingBar = nowPlayingLabel.getBounds();
+    g.setColour(juce::Colour(0xff143024));
+    g.fillRect(nowPlayingBar);
+    g.setColour(juce::Colours::white);
+    g.setFont(juce::FontOptions(16.0f));
+
+    auto nowPlayingTextArea = nowPlayingBar.reduced(8, 0);
+
+    if (playbackTimeText.isNotEmpty())
+    {
+        auto timeWidth = juce::GlyphArrangement::getStringWidthInt(
+            juce::Font(juce::FontOptions(16.0f)), playbackTimeText) + 12;
+        auto timeArea = nowPlayingTextArea.removeFromRight(timeWidth);
+        g.drawText(playbackTimeText, timeArea, juce::Justification::centredRight, true);
+        nowPlayingTextArea.removeFromRight(16);
+    }
+
+    g.drawText(nowPlayingLabel.getText(), nowPlayingTextArea, juce::Justification::centredLeft, true);
     drawStatusBar(totalDurationLabel, juce::Colour(0xff1a1a1a));
 
     if (fileDragActive)
@@ -242,6 +283,12 @@ void MainComponent::resized()
     addEmptyCueButton.setBounds(toolbar.removeFromLeft(100));
     toolbar.removeFromLeft(4);
     removeCueButton.setBounds(toolbar.removeFromLeft(92));
+    toolbar.removeFromLeft(12);
+    openButton.setBounds(toolbar.removeFromLeft(60));
+    toolbar.removeFromLeft(4);
+    saveButton.setBounds(toolbar.removeFromLeft(72));
+    toolbar.removeFromLeft(8);
+    settingsButton.setBounds(toolbar.removeFromLeft(72));
 
     area.removeFromTop(4);
 
@@ -249,20 +296,11 @@ void MainComponent::resized()
     randomToggle.setBounds(secondRow.removeFromLeft(110));
     secondRow.removeFromLeft(4);
     interruptButton.setBounds(secondRow.removeFromLeft(88));
-    secondRow.removeFromLeft(4);
-    interruptSettingsButton.setBounds(secondRow.removeFromLeft(120));
     secondRow.removeFromLeft(12);
-    openButton.setBounds(secondRow.removeFromLeft(60));
+    fadeInButton.setBounds(secondRow.removeFromLeft(156));
     secondRow.removeFromLeft(4);
-    saveButton.setBounds(secondRow.removeFromLeft(72));
-    secondRow.removeFromLeft(4);
-    audioSettingsButton.setBounds(secondRow.removeFromLeft(104));
-    secondRow.removeFromLeft(8);
-    keyMappingsButton.setBounds(secondRow.removeFromLeft(104));
-    secondRow.removeFromLeft(8);
-    outputPairLabel.setBounds(secondRow.removeFromLeft(40));
-    outputPairCombo.setBounds(secondRow.removeFromLeft(220));
-    secondRow.removeFromLeft(8);
+    fadeOutButton.setBounds(secondRow.removeFromLeft(176));
+    secondRow.removeFromLeft(12);
     interruptStatusLabel.setBounds(secondRow);
 
     area.removeFromTop(8);
@@ -620,9 +658,10 @@ void MainComponent::removeSelectedCue()
     }
 }
 
-bool MainComponent::startCuePlayback(const Cue& cue, double startPositionSeconds, bool notifyOnFailure, bool countInRandomCycle)
+bool MainComponent::startCuePlayback(const Cue& cue, double startPositionSeconds, bool notifyOnFailure, bool countInRandomCycle,
+                                    double fadeInOverrideSeconds)
 {
-    if (audioEngine.playCue(cue, startPositionSeconds))
+    if (audioEngine.playCue(cue, startPositionSeconds, fadeInOverrideSeconds))
     {
         if (countInRandomCycle && cueList.isRandomPlaybackEnabled())
         {
@@ -800,6 +839,85 @@ void MainComponent::stopSelectedCue()
     audioEngine.stopCue(cueList.getCue(selectedIndex).id, true);
 }
 
+void MainComponent::fadeInSelectedCue()
+{
+    auto selectedIndex = cueList.getSelectedIndex();
+
+    if (!juce::isPositiveAndBelow(selectedIndex, cueList.getNumCues()))
+    {
+        juce::Logger::writeToLog(utf8Text("MainComponent::fadeInSelectedCue: 選択中のキューがありません。"));
+        return;
+    }
+
+    const auto& cue = cueList.getCue(selectedIndex);
+    auto fadeSeconds = toolbarFadeInSlider.getValue();
+
+    if (audioEngine.isCuePlaying(cue.id))
+    {
+        audioEngine.fadeInPlayingCue(cue.id, fadeSeconds);
+        return;
+    }
+
+    startCuePlayback(cue, 0.0, true, true, fadeSeconds);
+}
+
+void MainComponent::fadeOutSelectedCue()
+{
+    auto selectedIndex = cueList.getSelectedIndex();
+
+    if (!juce::isPositiveAndBelow(selectedIndex, cueList.getNumCues()))
+    {
+        juce::Logger::writeToLog(utf8Text("MainComponent::fadeOutSelectedCue: 選択中のキューがありません。"));
+        return;
+    }
+
+    const auto& cue = cueList.getCue(selectedIndex);
+
+    if (!audioEngine.isCuePlaying(cue.id))
+    {
+        juce::Logger::writeToLog(
+            utf8Text("MainComponent::fadeOutSelectedCue: 選択中のキューは再生されていません。cueId=")
+            + cue.id
+            + ", cueName=" + cue.name);
+        return;
+    }
+
+    audioEngine.fadeOutPlayingCue(cue.id, toolbarFadeOutSlider.getValue());
+
+    if (!audioEngine.isCuePlaying(cue.id))
+        refreshNowPlayingLabel();
+}
+
+void MainComponent::applyFadeTimesToAllCues()
+{
+    auto fadeInSeconds = toolbarFadeInSlider.getValue();
+    auto fadeOutSeconds = toolbarFadeOutSlider.getValue();
+
+    if (cueList.getNumCues() <= 0)
+    {
+        juce::Logger::writeToLog(
+            utf8Text("MainComponent::applyFadeTimesToAllCues: 適用するキューがありません。fadeInSeconds=")
+            + juce::String(fadeInSeconds, 3)
+            + ", fadeOutSeconds=" + juce::String(fadeOutSeconds, 3));
+        return;
+    }
+
+    for (int index = 0; index < cueList.getNumCues(); ++index)
+    {
+        auto& cue = cueList.getCue(index);
+        cue.fadeInSeconds = fadeInSeconds;
+        cue.fadeOutSeconds = fadeOutSeconds;
+        audioEngine.updatePlayingCueFadeDurations(cue.id, fadeInSeconds, fadeOutSeconds);
+    }
+
+    cueList.sendChangeMessage();
+    juce::Logger::writeToLog(
+        utf8Text("MainComponent::applyFadeTimesToAllCues: 全キューのフェード秒を更新しました。numCues=")
+        + juce::String(cueList.getNumCues())
+        + ", fadeInSeconds=" + juce::String(fadeInSeconds, 3)
+        + ", fadeOutSeconds=" + juce::String(fadeOutSeconds, 3));
+}
+
 void MainComponent::stopAllCues()
 {
     if (interruptSession.active)
@@ -956,6 +1074,34 @@ void MainComponent::playForcedInterrupt()
 void MainComponent::showInterruptSettings()
 {
     InterruptSettingsDialog::show(cueList);
+}
+
+void MainComponent::refreshFadeButtonTexts()
+{
+    fadeInButton.setButtonText(utf8Text("フェードイン ") + juce::String(toolbarFadeInSlider.getValue(), 1) + "s");
+    fadeOutButton.setButtonText(utf8Text("フェードアウト ") + juce::String(toolbarFadeOutSlider.getValue(), 1) + "s");
+}
+
+void MainComponent::showAppSettings()
+{
+    if (settingsWindow == nullptr)
+    {
+        settingsWindow = AppSettingsDialog::create(
+            outputPairLabel,
+            outputPairCombo,
+            audioSettingsButton,
+            toolbarFadeInLabel,
+            toolbarFadeInSlider,
+            toolbarFadeOutLabel,
+            toolbarFadeOutSlider,
+            applyFadeButton,
+            interruptSettingsButton,
+            keyMappingsButton);
+        settingsWindow->centreAroundComponent(this, settingsWindow->getWidth(), settingsWindow->getHeight());
+    }
+
+    settingsWindow->setVisible(true);
+    settingsWindow->toFront(true);
 }
 
 void MainComponent::refreshInterruptStatus()
@@ -1235,7 +1381,85 @@ void MainComponent::refreshNowPlayingLabel()
     nowPlayingLabel.setText(text, juce::dontSendNotification);
     previousSongButton.setEnabled(canPlayAdjacentSong(-1));
     nextSongButton.setEnabled(canPlayAdjacentSong(1));
+    refreshPlaybackTime();
     repaint();
+}
+
+void MainComponent::timerCallback()
+{
+    refreshPlaybackTime();
+}
+
+juce::String MainComponent::formatPlaybackClock(double positionSeconds, double lengthSeconds) const
+{
+    auto elapsedSeconds = juce::jmax(0.0, positionSeconds);
+
+    if (lengthSeconds > 0.0)
+        elapsedSeconds = juce::jmin(elapsedSeconds, lengthSeconds);
+
+    auto text = CueListComponent::formatDuration(elapsedSeconds);
+
+    if (lengthSeconds > 0.0)
+        text += " / " + CueListComponent::formatDuration(lengthSeconds);
+
+    return text;
+}
+
+void MainComponent::refreshPlaybackTime()
+{
+    auto progressList = audioEngine.getPlaybackProgress();
+    juce::StringArray clockTexts;
+
+    auto appendProgress = [this, &clockTexts](const AudioEngine::PlaybackProgress& progress, bool includeLabel)
+    {
+        auto clockText = formatPlaybackClock(progress.positionSeconds, progress.lengthSeconds);
+
+        if (!includeLabel)
+        {
+            clockTexts.add(clockText);
+            return;
+        }
+
+        if (progress.cueId == "forced-interrupt-file")
+        {
+            clockTexts.add(utf8Text("割り込み ") + clockText);
+            return;
+        }
+
+        if (auto* cue = cueList.findCueById(progress.cueId))
+            clockTexts.add(cue->cueNumber + "  " + clockText);
+        else
+            clockTexts.add(clockText);
+    };
+
+    auto appendByCueId = [&progressList, &appendProgress](const juce::String& cueId, bool includeLabel)
+    {
+        for (int index = 0; index < progressList.size(); ++index)
+        {
+            if (progressList.getReference(index).cueId != cueId)
+                continue;
+
+            appendProgress(progressList.getReference(index), includeLabel);
+            progressList.remove(index);
+            return;
+        }
+    };
+
+    if (latestStartedCueId.isNotEmpty())
+        appendByCueId(latestStartedCueId, progressList.size() > 1);
+
+    auto includeLabel = progressList.size() + clockTexts.size() > 1;
+
+    for (auto& progress : progressList)
+        appendProgress(progress, includeLabel);
+
+    auto nextText = clockTexts.joinIntoString(utf8Text("    |    "));
+
+    if (nextText == playbackTimeText)
+        return;
+
+    playbackTimeText = nextText;
+    repaint(nowPlayingLabel.getBounds());
 }
 
 void MainComponent::refreshOutputPairSelector()

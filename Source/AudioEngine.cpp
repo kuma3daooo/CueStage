@@ -192,16 +192,17 @@ juce::String AudioEngine::setActiveOutputChannelPair(int pairIndex)
     return errorMessage;
 }
 
-bool AudioEngine::playCue(const Cue& cue, double startPositionSeconds)
+bool AudioEngine::playCue(const Cue& cue, double startPositionSeconds, double fadeInOverrideSeconds)
 {
     // オーディオファイル未設定のキューは「待機キュー」として扱い、
     // 指定秒数だけ再生中の状態を維持したあと自然終了させる
     if (cue.audioFile == juce::File())
     {
         const juce::ScopedLock lock(voicesLock);
+        auto nowMs = juce::Time::getMillisecondCounterHiRes();
         pendingWaits.add({ cue.id,
-                           juce::Time::getMillisecondCounterHiRes()
-                               + juce::jmax(0.0, cue.waitSeconds) * 1000.0 });
+                           nowMs,
+                           nowMs + juce::jmax(0.0, cue.waitSeconds) * 1000.0 });
         return true;
     }
 
@@ -227,8 +228,81 @@ bool AudioEngine::playCue(const Cue& cue, double startPositionSeconds)
 
     // addInputSourceを呼ぶとmixer側の現在のサンプルレートでprepareToPlayが自動的に呼ばれる
     mixer.addInputSource(voicePointer, false);
-    voicePointer->start(startPositionSeconds);
+    voicePointer->start(startPositionSeconds, fadeInOverrideSeconds);
     return true;
+}
+
+bool AudioEngine::fadeInPlayingCue(const juce::String& cueId, double fadeSeconds)
+{
+    const juce::ScopedLock lock(voicesLock);
+    auto foundVoice = false;
+
+    for (auto* voice : activeVoices)
+    {
+        if (voice->getCueId() == cueId && !voice->hasFinishedPlaying())
+        {
+            voice->fadeInFromCurrentGain(fadeSeconds);
+            foundVoice = true;
+        }
+    }
+
+    if (foundVoice)
+        return true;
+
+    for (auto& wait : pendingWaits)
+    {
+        if (wait.cueId == cueId)
+            return true;
+    }
+
+    juce::Logger::writeToLog(
+        utf8Text("AudioEngine::fadeInPlayingCue: 再生中のキューが見つかりません。cueId=")
+        + cueId
+        + ", fadeSeconds=" + juce::String(fadeSeconds, 3));
+    return false;
+}
+
+void AudioEngine::fadeOutPlayingCue(const juce::String& cueId, double fadeSeconds)
+{
+    const juce::ScopedLock lock(voicesLock);
+    auto foundVoice = false;
+
+    for (auto* voice : activeVoices)
+    {
+        if (voice->getCueId() == cueId && !voice->hasFinishedPlaying())
+        {
+            voice->fadeOutAndStop(fadeSeconds);
+            foundVoice = true;
+        }
+    }
+
+    for (int index = pendingWaits.size(); --index >= 0;)
+    {
+        if (pendingWaits.getReference(index).cueId == cueId)
+        {
+            pendingWaits.remove(index);
+            foundVoice = true;
+        }
+    }
+
+    if (!foundVoice)
+    {
+        juce::Logger::writeToLog(
+            utf8Text("AudioEngine::fadeOutPlayingCue: 再生中のキューが見つかりません。cueId=")
+            + cueId
+            + ", fadeSeconds=" + juce::String(fadeSeconds, 3));
+    }
+}
+
+void AudioEngine::updatePlayingCueFadeDurations(const juce::String& cueId, double fadeInSeconds, double fadeOutSeconds)
+{
+    const juce::ScopedLock lock(voicesLock);
+
+    for (auto* voice : activeVoices)
+    {
+        if (voice->getCueId() == cueId && !voice->hasFinishedPlaying())
+            voice->setFadeDurations(fadeInSeconds, fadeOutSeconds);
+    }
 }
 
 juce::Array<AudioEngine::PlaybackSnapshot> AudioEngine::capturePlaybackSnapshots() const
@@ -260,6 +334,38 @@ juce::Array<AudioEngine::PlaybackSnapshot> AudioEngine::capturePlaybackSnapshots
     }
 
     return snapshots;
+}
+
+juce::Array<AudioEngine::PlaybackProgress> AudioEngine::getPlaybackProgress() const
+{
+    const juce::ScopedLock lock(voicesLock);
+    juce::Array<PlaybackProgress> progressList;
+    auto nowMs = juce::Time::getMillisecondCounterHiRes();
+
+    for (auto* voice : activeVoices)
+    {
+        if (voice->hasFinishedPlaying())
+            continue;
+
+        PlaybackProgress progress;
+        progress.cueId = voice->getCueId();
+        progress.positionSeconds = juce::jmax(0.0, voice->getCurrentPositionSeconds());
+        progress.lengthSeconds = juce::jmax(0.0, voice->getLengthInSeconds());
+        progress.isWait = false;
+        progressList.add(progress);
+    }
+
+    for (auto& wait : pendingWaits)
+    {
+        PlaybackProgress progress;
+        progress.cueId = wait.cueId;
+        progress.lengthSeconds = juce::jmax(0.0, (wait.endTimeMs - wait.startTimeMs) / 1000.0);
+        progress.positionSeconds = juce::jlimit(0.0, progress.lengthSeconds, (nowMs - wait.startTimeMs) / 1000.0);
+        progress.isWait = true;
+        progressList.add(progress);
+    }
+
+    return progressList;
 }
 
 void AudioEngine::stopCue(const juce::String& cueId, bool useFadeOut)

@@ -109,7 +109,72 @@ double CuePlaybackVoice::getCurrentPositionSeconds() const
     return transportSource.getCurrentPosition();
 }
 
-void CuePlaybackVoice::start(double startPositionSeconds)
+double CuePlaybackVoice::getLengthInSeconds() const
+{
+    if (!isValid())
+        return 0.0;
+
+    return transportSource.getLengthInSeconds();
+}
+
+void CuePlaybackVoice::fadeInFromCurrentGain(double fadeSeconds)
+{
+    beginGainRamp(targetGain, fadeSeconds, false);
+}
+
+void CuePlaybackVoice::setFadeDurations(double newFadeInSeconds, double newFadeOutSeconds)
+{
+    fadeInSeconds = juce::jmax(0.0, newFadeInSeconds);
+    fadeOutSeconds = juce::jmax(0.0, newFadeOutSeconds);
+}
+
+void CuePlaybackVoice::beginGainRamp(float newTargetGain, double fadeSeconds, bool stopWhenSilent)
+{
+    if (stopWhenSilent)
+        stoppedManually = true;
+    else
+    {
+        stoppedManually = false;
+        finished = false;
+    }
+
+    if (fadeSeconds <= 0.0)
+    {
+        gainSmoother.setCurrentAndTargetValue(newTargetGain);
+        isFadingOutToStop = false;
+
+        if (stopWhenSilent)
+        {
+            transportSource.stop();
+            finished = true;
+        }
+
+        return;
+    }
+
+    auto currentGain = gainSmoother.getCurrentValue();
+    auto rampSteps = juce::jmax(1, (int) std::floor(fadeSeconds * juce::jmax(1.0, currentSampleRate)));
+    gainSmoother.reset(rampSteps);
+    gainSmoother.setCurrentAndTargetValue(currentGain);
+
+    if (juce::approximatelyEqual(currentGain, newTargetGain))
+    {
+        isFadingOutToStop = false;
+
+        if (stopWhenSilent)
+        {
+            transportSource.stop();
+            finished = true;
+        }
+
+        return;
+    }
+
+    gainSmoother.setTargetValue(newTargetGain);
+    isFadingOutToStop = stopWhenSilent;
+}
+
+void CuePlaybackVoice::start(double startPositionSeconds, double fadeInOverrideSeconds)
 {
     if (!isValid())
     {
@@ -129,10 +194,12 @@ void CuePlaybackVoice::start(double startPositionSeconds)
 
     transportSource.setPosition(startPositionSeconds);
 
-    if (fadeInSeconds > 0.0)
+    auto fadeSeconds = fadeInOverrideSeconds >= 0.0 ? fadeInOverrideSeconds : fadeInSeconds;
+
+    if (fadeSeconds > 0.0)
     {
         gainSmoother.setCurrentAndTargetValue(0.0f);
-        gainSmoother.reset(currentSampleRate, fadeInSeconds);
+        gainSmoother.reset(currentSampleRate, fadeSeconds);
         gainSmoother.setTargetValue(targetGain);
     }
     else
@@ -148,19 +215,7 @@ void CuePlaybackVoice::start(double startPositionSeconds)
 
 void CuePlaybackVoice::fadeOutAndStop(double fadeSeconds)
 {
-    stoppedManually = true;
-
-    if (fadeSeconds <= 0.0)
-    {
-        transportSource.stop();
-        isFadingOutToStop = false;
-        finished = true;
-        return;
-    }
-
-    isFadingOutToStop = true;
-    gainSmoother.reset(currentSampleRate, fadeSeconds);
-    gainSmoother.setTargetValue(0.0f);
+    beginGainRamp(0.0f, fadeSeconds, true);
 }
 
 bool CuePlaybackVoice::hasFinishedPlaying() const

@@ -47,6 +47,8 @@ target_sources(CueStage PRIVATE
     Source/OpusAudioFormat.cpp
     Source/AudioSettingsDialog.h
     Source/AudioSettingsDialog.cpp
+    Source/AppSettingsDialog.h
+    Source/AppSettingsDialog.cpp
     Source/ProjectFile.h
     Source/ProjectFile.cpp
     Source/InterruptSettingsDialog.h

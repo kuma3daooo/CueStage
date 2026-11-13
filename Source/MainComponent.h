@@ -16,7 +16,8 @@
 class MainComponent : public juce::Component,
                       public juce::ApplicationCommandTarget,
                       public juce::FileDragAndDropTarget,
-                      private juce::ChangeListener
+                      private juce::ChangeListener,
+                      private juce::Timer
 {
 public:
     MainComponent();
@@ -78,6 +79,11 @@ private:
     bool playCueAtIndex(int index);
     void stopSelectedCue();
     void stopAllCues();
+    void fadeInSelectedCue();
+    void fadeOutSelectedCue();
+    void applyFadeTimesToAllCues();
+    void refreshFadeButtonTexts();
+    void showAppSettings();
     void stopForTrackChange();
     void selectAdjacentCue(int offset);
     void playAdjacentSong(int offset);
@@ -88,6 +94,9 @@ private:
     bool canPlayAdjacentSong(int offset) const;
     void recordRandomHistory(const juce::String& cueId);
     void refreshNowPlayingLabel();
+    void refreshPlaybackTime();
+    void timerCallback() override;
+    juce::String formatPlaybackClock(double positionSeconds, double lengthSeconds) const;
     void refreshOutputPairSelector();
     void updateWindowTitle();
     juce::String describePlayingCue(const Cue& cue) const;
@@ -107,7 +116,8 @@ private:
 
     // 再生を開始し、失敗した場合はエラーダイアログを表示する。
     // countInRandomCycle が true でランダムが ON のとき、成功したキューをその周回の候補から外す。
-    bool startCuePlayback(const Cue& cue, double startPositionSeconds, bool notifyOnFailure, bool countInRandomCycle);
+    bool startCuePlayback(const Cue& cue, double startPositionSeconds, bool notifyOnFailure, bool countInRandomCycle,
+                          double fadeInOverrideSeconds = -1.0);
 
     void saveProject();
     void saveProjectAs();
@@ -138,15 +148,24 @@ private:
     juce::TextButton removeCueButton { utf8Text("キュー削除") };
     juce::TextButton openButton { utf8Text("開く") };
     juce::TextButton saveButton { utf8Text("保存") };
-    juce::TextButton audioSettingsButton { utf8Text("オーディオ設定") };
+    juce::TextButton settingsButton { utf8Text("設定") };
+    juce::TextButton audioSettingsButton { utf8Text("オーディオデバイス") };
     juce::TextButton keyMappingsButton { utf8Text("ショートカット") };
     juce::ToggleButton randomToggle { utf8Text("ランダム") };
+    juce::Label toolbarFadeInLabel { {}, utf8Text("イン") };
+    juce::Slider toolbarFadeInSlider;
+    juce::TextButton fadeInButton { utf8Text("フェードイン") };
+    juce::Label toolbarFadeOutLabel { {}, utf8Text("アウト") };
+    juce::Slider toolbarFadeOutSlider;
+    juce::TextButton fadeOutButton { utf8Text("フェードアウト") };
+    juce::TextButton applyFadeButton { utf8Text("全キューに適用") };
     juce::TextButton interruptButton { utf8Text("割り込み") };
     juce::TextButton interruptSettingsButton { utf8Text("割り込み設定") };
     juce::Label outputPairLabel { {}, utf8Text("出力") };
     juce::ComboBox outputPairCombo;
     juce::Label interruptStatusLabel;
     juce::Label nowPlayingLabel;
+    juce::String playbackTimeText;
     juce::Label totalDurationLabel;
 
     juce::File currentProjectFile;
@@ -162,6 +181,7 @@ private:
     int randomHistoryPosition = -1;
     bool suppressRandomHistory = false;
     bool updatingOutputPairSelector = false;
+    std::unique_ptr<juce::DialogWindow> settingsWindow;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MainComponent)
 };

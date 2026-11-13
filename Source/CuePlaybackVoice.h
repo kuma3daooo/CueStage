@@ -22,9 +22,17 @@ public:
 
     // 再生を開始する(フェードイン時間が設定されていれば自動的にフェードインする)。
     // startPositionSeconds はファイル先頭からの開始位置(秒)。
-    void start(double startPositionSeconds = 0.0);
+    // fadeInOverrideSeconds が 0 以上のときは、キューに保存されたフェードイン秒の代わりにその秒数で上げる。
+    void start(double startPositionSeconds = 0.0, double fadeInOverrideSeconds = -1.0);
+
+    // 再生位置はそのまま、今の音量からキューの設定音量まで上げる。
+    void fadeInFromCurrentGain(double fadeSeconds);
+
+    // 次の再生開始・停止で使う秒数だけを更新する。進行中の音量変化は変えない。
+    void setFadeDurations(double newFadeInSeconds, double newFadeOutSeconds);
 
     double getCurrentPositionSeconds() const;
+    double getLengthInSeconds() const;
 
     // フェードアウトしながら停止する。fadeSecondsが0以下の場合は即座に停止する
     void fadeOutAndStop(double fadeSeconds);
@@ -41,6 +49,7 @@ public:
 
 private:
     void applyGainToBuffer(juce::AudioBuffer<float>& buffer);
+    void beginGainRamp(float newTargetGain, double fadeSeconds, bool stopWhenSilent);
 
     juce::String cueId;
     juce::String cueName;
