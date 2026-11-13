@@ -25,6 +25,14 @@ public:
     juce::String setActiveOutputChannelPair(int pairIndex);
     void saveDeviceState() const;
 
+    // アプリ全体のマスターボリューム(0〜100%)。キューごとのゲインとは別に最終出力へ適用する。
+    void setMasterVolumePercent(double percent);
+    double getMasterVolumePercent() const;
+    void setMasterMuted(bool shouldMute);
+    bool isMasterMuted() const;
+    void loadMasterVolumeSettings();
+    void saveMasterVolumeSettings() const;
+
     // 再生中のキューを、割り込み後に続きから戻すために保持する情報
     struct PlaybackSnapshot
     {
@@ -74,7 +82,9 @@ private:
 
     void timerCallback() override;
     void initialiseAudioDevice();
+    void applyMasterGainToPlayer();
     static juce::File getDeviceStateFile();
+    static juce::File getMasterVolumeSettingsFile();
 
     juce::AudioFormatManager& formatManager;
     juce::AudioDeviceManager deviceManager;
@@ -88,6 +98,9 @@ private:
     juce::OwnedArray<CuePlaybackVoice> activeVoices;
     juce::Array<PendingWait> pendingWaits;
     mutable juce::CriticalSection voicesLock;
+
+    double masterVolumePercent = 100.0;
+    bool masterMuted = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AudioEngine)
 };

@@ -41,6 +41,9 @@ MainComponent::MainComponent()
     addAndMakeVisible(fadeOutButton);
     addAndMakeVisible(interruptButton);
     addAndMakeVisible(interruptStatusLabel);
+    addAndMakeVisible(masterVolumeLabel);
+    addAndMakeVisible(masterVolumeSlider);
+    addAndMakeVisible(masterMuteButton);
     addAndMakeVisible(nowPlayingLabel);
     addAndMakeVisible(totalDurationLabel);
 
@@ -78,6 +81,19 @@ MainComponent::MainComponent()
     interruptStatusLabel.setColour(juce::Label::textColourId, juce::Colours::white);
     outputPairLabel.setJustificationType(juce::Justification::centredRight);
     outputPairLabel.setColour(juce::Label::textColourId, juce::Colours::white);
+
+    masterVolumeLabel.setJustificationType(juce::Justification::centredRight);
+    masterVolumeLabel.setColour(juce::Label::textColourId, juce::Colours::white);
+    masterVolumeSlider.setRange(0.0, 100.0, 1.0);
+    masterVolumeSlider.setTextValueSuffix(" %");
+    masterVolumeSlider.setSliderStyle(juce::Slider::LinearHorizontal);
+    masterVolumeSlider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 56, 22);
+    masterVolumeSlider.setMouseClickGrabsKeyboardFocus(false);
+    masterVolumeSlider.onValueChange = [this] { handleMasterVolumeSliderChanged(); };
+    masterMuteButton.setClickingTogglesState(true);
+    masterMuteButton.setMouseClickGrabsKeyboardFocus(false);
+    masterMuteButton.onClick = [this] { toggleMasterMute(); };
+    refreshMasterVolumeControls();
 
     goButton.onClick = [this] { goCue(); };
     playButton.onClick = [this] { playSelectedCue(); };
@@ -127,7 +143,8 @@ MainComponent::MainComponent()
                           &openButton, &saveButton, &settingsButton,
                           &interruptButton, &interruptSettingsButton,
                           &fadeInButton, &fadeOutButton, &applyFadeButton,
-                          &audioSettingsButton, &keyMappingsButton })
+                          &audioSettingsButton, &keyMappingsButton,
+                          &masterMuteButton })
     {
         button->setMouseClickGrabsKeyboardFocus(false);
     }
@@ -168,6 +185,7 @@ MainComponent::~MainComponent()
     audioEngine.getDeviceManager().removeChangeListener(this);
     cueList.removeChangeListener(this);
     commandManager.getKeyMappings()->removeChangeListener(this);
+    audioEngine.saveMasterVolumeSettings();
     saveKeyMappings();
 }
 
@@ -301,6 +319,16 @@ void MainComponent::resized()
     secondRow.removeFromLeft(4);
     fadeOutButton.setBounds(secondRow.removeFromLeft(176));
     secondRow.removeFromLeft(12);
+
+    auto muteBounds = secondRow.removeFromRight(88);
+    secondRow.removeFromRight(4);
+    auto volumeSliderBounds = secondRow.removeFromRight(180);
+    secondRow.removeFromRight(4);
+    auto volumeLabelBounds = secondRow.removeFromRight(40);
+    secondRow.removeFromRight(8);
+    masterMuteButton.setBounds(muteBounds);
+    masterVolumeSlider.setBounds(volumeSliderBounds);
+    masterVolumeLabel.setBounds(volumeLabelBounds);
     interruptStatusLabel.setBounds(secondRow);
 
     area.removeFromTop(8);
@@ -600,6 +628,31 @@ void MainComponent::saveKeyMappings()
             juce::Logger::writeToLog(utf8Text("MainComponent::saveKeyMappings: ショートカット設定の保存に失敗しました。filePath=")
                                      + file.getFullPathName());
     }
+}
+
+void MainComponent::refreshMasterVolumeControls()
+{
+    masterVolumeSlider.setValue(audioEngine.getMasterVolumePercent(), juce::dontSendNotification);
+    masterMuteButton.setToggleState(audioEngine.isMasterMuted(), juce::dontSendNotification);
+    masterMuteButton.setButtonText(audioEngine.isMasterMuted() ? utf8Text("解除") : utf8Text("ミュート"));
+}
+
+void MainComponent::handleMasterVolumeSliderChanged()
+{
+    audioEngine.setMasterVolumePercent(masterVolumeSlider.getValue());
+
+    if (audioEngine.isMasterMuted() && masterVolumeSlider.getValue() > 0.0)
+        audioEngine.setMasterMuted(false);
+
+    refreshMasterVolumeControls();
+    audioEngine.saveMasterVolumeSettings();
+}
+
+void MainComponent::toggleMasterMute()
+{
+    audioEngine.setMasterMuted(masterMuteButton.getToggleState());
+    refreshMasterVolumeControls();
+    audioEngine.saveMasterVolumeSettings();
 }
 
 //==============================================================================

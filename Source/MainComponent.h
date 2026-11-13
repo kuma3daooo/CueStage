@@ -128,6 +128,10 @@ private:
     void saveKeyMappings();
     static juce::File getKeyMappingsFile();
 
+    void refreshMasterVolumeControls();
+    void handleMasterVolumeSliderChanged();
+    void toggleMasterMute();
+
     juce::AudioFormatManager formatManager;
     CueList cueList;
     AudioEngine audioEngine;
@@ -164,6 +168,9 @@ private:
     juce::Label outputPairLabel { {}, utf8Text("出力") };
     juce::ComboBox outputPairCombo;
     juce::Label interruptStatusLabel;
+    juce::Label masterVolumeLabel { {}, utf8Text("音量") };
+    juce::Slider masterVolumeSlider;
+    juce::TextButton masterMuteButton { utf8Text("ミュート") };
     juce::Label nowPlayingLabel;
     juce::String playbackTimeText;
     juce::Label totalDurationLabel;
