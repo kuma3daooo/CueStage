@@ -6,10 +6,12 @@ AudioEngine::AudioEngine(juce::AudioFormatManager& formatManagerToUse)
       readAheadThread("CueStage Audio Read-Ahead")
 {
     initialiseAudioDevice();
+    loadMasterVolumeSettings();
 
     readAheadThread.startThread();
 
     audioSourcePlayer.setSource(&mixer);
+    applyMasterGainToPlayer();
     deviceManager.addAudioCallback(&audioSourcePlayer);
 
     // 再生が終わったキューを定期的に片付けるためのタイマー(1秒間に10回)
@@ -40,6 +42,101 @@ juce::File AudioEngine::getDeviceStateFile()
     return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
         .getChildFile("CueStage")
         .getChildFile("audioDeviceState.xml");
+}
+
+juce::File AudioEngine::getMasterVolumeSettingsFile()
+{
+    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+        .getChildFile("CueStage")
+        .getChildFile("masterVolume.xml");
+}
+
+void AudioEngine::applyMasterGainToPlayer()
+{
+    auto gain = masterMuted ? 0.0f
+                            : static_cast<float>(juce::jlimit(0.0, 100.0, masterVolumePercent) / 100.0);
+    audioSourcePlayer.setGain(gain);
+}
+
+void AudioEngine::setMasterVolumePercent(double percent)
+{
+    masterVolumePercent = juce::jlimit(0.0, 100.0, percent);
+    applyMasterGainToPlayer();
+}
+
+double AudioEngine::getMasterVolumePercent() const
+{
+    return masterVolumePercent;
+}
+
+void AudioEngine::setMasterMuted(bool shouldMute)
+{
+    masterMuted = shouldMute;
+    applyMasterGainToPlayer();
+}
+
+bool AudioEngine::isMasterMuted() const
+{
+    return masterMuted;
+}
+
+void AudioEngine::loadMasterVolumeSettings()
+{
+    auto file = getMasterVolumeSettingsFile();
+
+    if (!file.existsAsFile())
+        return;
+
+    if (auto xml = juce::parseXML(file))
+    {
+        if (!xml->hasTagName("MASTERVOLUME"))
+        {
+            juce::Logger::writeToLog(
+                utf8Text("AudioEngine::loadMasterVolumeSettings: 想定外のXMLタグです。tag=")
+                + xml->getTagName()
+                + ", filePath=" + file.getFullPathName());
+            return;
+        }
+
+        masterVolumePercent = juce::jlimit(
+            0.0,
+            100.0,
+            xml->getDoubleAttribute("percent", masterVolumePercent));
+        masterMuted = xml->getBoolAttribute("muted", masterMuted);
+        applyMasterGainToPlayer();
+        return;
+    }
+
+    juce::Logger::writeToLog(
+        utf8Text("AudioEngine::loadMasterVolumeSettings: マスターボリューム設定の読み込みに失敗しました。filePath=")
+        + file.getFullPathName());
+}
+
+void AudioEngine::saveMasterVolumeSettings() const
+{
+    auto file = getMasterVolumeSettingsFile();
+    auto parent = file.getParentDirectory();
+
+    if (!parent.createDirectory())
+    {
+        juce::Logger::writeToLog(
+            utf8Text("AudioEngine::saveMasterVolumeSettings: 設定フォルダを作成できません。directory=")
+            + parent.getFullPathName());
+        return;
+    }
+
+    juce::XmlElement xml("MASTERVOLUME");
+    xml.setAttribute("percent", masterVolumePercent);
+    xml.setAttribute("muted", masterMuted);
+
+    if (!xml.writeTo(file))
+    {
+        juce::Logger::writeToLog(
+            utf8Text("AudioEngine::saveMasterVolumeSettings: マスターボリューム設定の保存に失敗しました。")
+            + " filePath=" + file.getFullPathName()
+            + ", percent=" + juce::String(masterVolumePercent, 1)
+            + ", muted=" + juce::String(masterMuted ? "true" : "false"));
+    }
 }
 
 void AudioEngine::initialiseAudioDevice()

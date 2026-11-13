@@ -18,6 +18,8 @@ juce_add_gui_app(CueStage
     PRODUCT_NAME "CueStage"
     COMPANY_NAME "CueStage Project"
     VERSION ${PROJECT_VERSION}
+    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/Assets/CueStageLogo_1024.png"
+    ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/Assets/CueStageLogo_1024.png"
 )
 
 juce_generate_juce_header(CueStage)
