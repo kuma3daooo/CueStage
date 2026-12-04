@@ -28,8 +28,10 @@ private:
     void applyChangesToSelectedCue();
     void showColorPicker();
     void browseForAudioFile();
+    juce::String resolveArtistName(const juce::File& file);
 
     CueList& cueList;
+    juce::AudioFormatManager& formatManager;
 
     juce::Label nameLabel { {}, utf8Text("名前") };
     juce::TextEditor nameEditor;
@@ -40,6 +42,9 @@ private:
     juce::Label fileLabel { {}, utf8Text("ファイル") };
     juce::TextEditor fileDisplay;
     juce::TextButton browseFileButton { utf8Text("選択...") };
+
+    juce::Label artistLabel { {}, utf8Text("アーティスト") };
+    juce::TextEditor artistDisplay;
 
     juce::Label gainLabel { {}, utf8Text("ゲイン(dB)") };
     juce::Slider gainSlider;
@@ -62,6 +67,7 @@ private:
     bool isUpdatingFromModel = false;
     bool fileDragActive = false;
 
+    juce::HashMap<juce::String, juce::String> artistCache;
     std::unique_ptr<juce::FileChooser> activeFileChooser;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(CueEditorPanel)

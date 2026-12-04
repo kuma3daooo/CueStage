@@ -1,8 +1,10 @@
 #include "CueEditorPanel.h"
 #include "AudioFileDrop.h"
+#include "AudioMetadata.h"
 
 CueEditorPanel::CueEditorPanel(CueList& cueListToEdit, juce::AudioFormatManager& formatManagerToUse)
     : cueList(cueListToEdit),
+      formatManager(formatManagerToUse),
       waveformDisplay(formatManagerToUse)
 {
     addAndMakeVisible(nameLabel);
@@ -12,6 +14,8 @@ CueEditorPanel::CueEditorPanel(CueList& cueListToEdit, juce::AudioFormatManager&
     addAndMakeVisible(fileLabel);
     addAndMakeVisible(fileDisplay);
     addAndMakeVisible(browseFileButton);
+    addAndMakeVisible(artistLabel);
+    addAndMakeVisible(artistDisplay);
     addAndMakeVisible(gainLabel);
     addAndMakeVisible(gainSlider);
     addAndMakeVisible(fadeInLabel);
@@ -26,6 +30,7 @@ CueEditorPanel::CueEditorPanel(CueList& cueListToEdit, juce::AudioFormatManager&
     addAndMakeVisible(waveformDisplay);
 
     fileDisplay.setReadOnly(true);
+    artistDisplay.setReadOnly(true);
 
     gainSlider.setRange(-60.0, 12.0, 0.1);
     gainSlider.setTextValueSuffix(" dB");
@@ -88,6 +93,11 @@ void CueEditorPanel::resized()
     browseFileButton.setBounds(row.removeFromRight(70));
     row.removeFromRight(4);
     fileDisplay.setBounds(row);
+    area.removeFromTop(4);
+
+    row = area.removeFromTop(24);
+    artistLabel.setBounds(row.removeFromLeft(120));
+    artistDisplay.setBounds(row);
     area.removeFromTop(4);
 
     row = area.removeFromTop(24);
@@ -252,6 +262,19 @@ void CueEditorPanel::refreshFromSelectedCue()
 
         fileDisplay.setText(cue.audioFile.getFullPathName(), juce::dontSendNotification);
 
+        if (cue.audioFile != juce::File())
+        {
+            auto artistName = resolveArtistName(cue.audioFile);
+            artistDisplay.setText(artistName, juce::dontSendNotification);
+            artistDisplay.setTextToShowWhenEmpty(artistName.isEmpty() ? utf8Text("(なし)") : juce::String(),
+                                                 juce::Colours::grey);
+        }
+        else
+        {
+            artistDisplay.setText({}, juce::dontSendNotification);
+            artistDisplay.setTextToShowWhenEmpty({}, juce::Colours::grey);
+        }
+
         gainSlider.setValue(cue.gainDecibels, juce::dontSendNotification);
         fadeInSlider.setValue(cue.fadeInSeconds, juce::dontSendNotification);
         fadeOutSlider.setValue(cue.fadeOutSeconds, juce::dontSendNotification);
@@ -265,10 +288,30 @@ void CueEditorPanel::refreshFromSelectedCue()
     else
     {
         setEnabled(false);
+        fileDisplay.setText({}, juce::dontSendNotification);
+        artistDisplay.setText({}, juce::dontSendNotification);
+        artistDisplay.setTextToShowWhenEmpty({}, juce::Colours::grey);
         waveformDisplay.setAudioFile(juce::File());
     }
 
     isUpdatingFromModel = false;
+}
+
+juce::String CueEditorPanel::resolveArtistName(const juce::File& file)
+{
+    if (!file.existsAsFile())
+        return {};
+
+    auto signature = file.getFullPathName()
+        + "|" + juce::String(file.getLastModificationTime().toMilliseconds())
+        + "|" + juce::String(file.getSize());
+
+    if (artistCache.contains(signature))
+        return artistCache[signature];
+
+    auto artistName = AudioMetadata::readArtistName(file, formatManager);
+    artistCache.set(signature, artistName);
+    return artistName;
 }
 
 void CueEditorPanel::applyChangesToSelectedCue()

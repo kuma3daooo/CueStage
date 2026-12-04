@@ -219,6 +219,33 @@ namespace
             bitsPerSample = 16;
             usesFloatingPointData = false;
             lengthInSamples = (juce::int64) totalSamples;
+
+            if (const auto* tags = op_tags(opusFile, -1))
+            {
+                auto collectTag = [tags](const char* tagName)
+                {
+                    juce::StringArray values;
+                    auto count = opus_tags_query_count(tags, tagName);
+
+                    for (int index = 0; index < count; ++index)
+                    {
+                        if (const auto* rawValue = opus_tags_query(tags, tagName, index))
+                        {
+                            auto trimmed = juce::String::fromUTF8(rawValue).trim();
+                            if (trimmed.isNotEmpty())
+                                values.addIfNotAlreadyThere(trimmed);
+                        }
+                    }
+
+                    return values.joinIntoString(", ");
+                };
+
+                if (auto artist = collectTag("ARTIST"); artist.isNotEmpty())
+                    metadataValues.set("artist", artist);
+
+                if (auto albumArtist = collectTag("ALBUMARTIST"); albumArtist.isNotEmpty())
+                    metadataValues.set("albumArtist", albumArtist);
+            }
         }
 
         int readFromStream(unsigned char* destination, int numBytes) const

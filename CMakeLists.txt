@@ -39,6 +39,8 @@ target_sources(CueStage PRIVATE
     Source/CuePlaybackVoice.h
     Source/CuePlaybackVoice.cpp
     Source/AudioFileDrop.h
+    Source/AudioMetadata.h
+    Source/AudioMetadata.cpp
     Source/CueListComponent.h
     Source/CueListComponent.cpp
     Source/CueEditorPanel.h
@@ -166,12 +168,14 @@ target_link_libraries(CueStage PRIVATE
     cue_opusfile
 )
 
-# M4A/MP4/AAC読み込み用のWindows Media Foundation APIが必要とするライブラリ
+# M4A/MP4/AAC読み込み用のWindows Media Foundation APIおよびメタデータ読み取り用Shell Property APIが必要とするライブラリ
 if(WIN32)
     target_link_libraries(CueStage PRIVATE
         mfplat
         mfreadwrite
         mfuuid
         ole32
+        propsys
+        shell32
     )
 endif()
