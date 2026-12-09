@@ -2,13 +2,17 @@
 #include "Utf8Text.h"
 
 CuePlaybackVoice::CuePlaybackVoice(const Cue& cueToPlay, juce::AudioFormatManager& formatManagerToUse,
-                                    juce::TimeSliceThread& readAheadThreadToUse)
+                                    juce::TimeSliceThread& readAheadThreadToUse,
+                                    double autoGainDecibelsToUse)
     : cueId(cueToPlay.id),
       cueName(cueToPlay.name),
+      audioFile(cueToPlay.audioFile),
       fadeInSeconds(cueToPlay.fadeInSeconds),
       fadeOutSeconds(cueToPlay.fadeOutSeconds),
       loopEnabled(cueToPlay.loopEnabled),
-      targetGain(juce::Decibels::decibelsToGain(static_cast<float>(cueToPlay.gainDecibels)))
+      cueGainDecibels(cueToPlay.gainDecibels),
+      autoGainDecibels(autoGainDecibelsToUse),
+      targetGain(juce::Decibels::decibelsToGain(static_cast<float>(cueToPlay.gainDecibels + autoGainDecibelsToUse)))
 {
     if (auto* reader = formatManagerToUse.createReaderFor(cueToPlay.audioFile))
     {
@@ -42,8 +46,10 @@ bool CuePlaybackVoice::isValid() const
 
 void CuePlaybackVoice::prepareToPlay(int samplesPerBlockExpected, double sampleRate)
 {
-    currentSampleRate = sampleRate;
     transportSource.prepareToPlay(samplesPerBlockExpected, sampleRate);
+
+    const juce::SpinLock::ScopedLockType lock(gainLock);
+    currentSampleRate = sampleRate;
     gainSmoother.reset(sampleRate, 0.0);
     gainSmoother.setCurrentAndTargetValue(0.0f);
 }
@@ -57,28 +63,38 @@ void CuePlaybackVoice::getNextAudioBlock(const juce::AudioSourceChannelInfo& buf
 {
     transportSource.getNextAudioBlock(bufferToFill);
 
-    if (bufferToFill.buffer != nullptr)
-    {
-        juce::AudioBuffer<float> subBuffer(
-            bufferToFill.buffer->getArrayOfWritePointers(),
-            bufferToFill.buffer->getNumChannels(),
-            bufferToFill.startSample,
-            bufferToFill.numSamples);
+    bool shouldStopAfterFadeOut = false;
 
-        applyGainToBuffer(subBuffer);
+    {
+        const juce::SpinLock::ScopedLockType lock(gainLock);
+
+        if (bufferToFill.buffer != nullptr)
+        {
+            juce::AudioBuffer<float> subBuffer(
+                bufferToFill.buffer->getArrayOfWritePointers(),
+                bufferToFill.buffer->getNumChannels(),
+                bufferToFill.startSample,
+                bufferToFill.numSamples);
+
+            applyGainToBuffer(subBuffer);
+        }
+
+        if (isFadingOutToStop && !gainSmoother.isSmoothing() && gainSmoother.getCurrentValue() <= 0.0001f)
+        {
+            isFadingOutToStop = false;
+            finished = true;
+            shouldStopAfterFadeOut = true;
+        }
     }
 
-    if (isFadingOutToStop && !gainSmoother.isSmoothing() && gainSmoother.getCurrentValue() <= 0.0001f)
-    {
+    if (shouldStopAfterFadeOut)
         transportSource.stop();
-        isFadingOutToStop = false;
-        finished = true;
-    }
 
-    if (!loopEnabled && !finished && transportSource.getLengthInSeconds() > 0.0
+    if (!loopEnabled && !hasFinishedPlaying() && transportSource.getLengthInSeconds() > 0.0
         && transportSource.getCurrentPosition() >= transportSource.getLengthInSeconds() - 0.001)
     {
         transportSource.stop();
+        const juce::SpinLock::ScopedLockType lock(gainLock);
         finished = true;
     }
 }
@@ -119,7 +135,13 @@ double CuePlaybackVoice::getLengthInSeconds() const
 
 void CuePlaybackVoice::fadeInFromCurrentGain(double fadeSeconds)
 {
-    beginGainRamp(targetGain, fadeSeconds, false);
+    float desiredTarget = 0.0f;
+    {
+        const juce::SpinLock::ScopedLockType lock(gainLock);
+        desiredTarget = targetGain;
+    }
+
+    beginGainRamp(desiredTarget, fadeSeconds, false);
 }
 
 void CuePlaybackVoice::setFadeDurations(double newFadeInSeconds, double newFadeOutSeconds)
@@ -128,50 +150,106 @@ void CuePlaybackVoice::setFadeDurations(double newFadeInSeconds, double newFadeO
     fadeOutSeconds = juce::jmax(0.0, newFadeOutSeconds);
 }
 
-void CuePlaybackVoice::beginGainRamp(float newTargetGain, double fadeSeconds, bool stopWhenSilent)
+void CuePlaybackVoice::setGainDecibels(double newCueGainDecibels, double newAutoGainDecibels, double rampSeconds)
 {
-    if (stopWhenSilent)
-        stoppedManually = true;
-    else
+    const juce::SpinLock::ScopedLockType lock(gainLock);
+    cueGainDecibels = newCueGainDecibels;
+    autoGainDecibels = newAutoGainDecibels;
+    updateTargetGainLocked(rampSeconds);
+}
+
+void CuePlaybackVoice::setAutoGainDecibels(double newAutoGainDecibels, double rampSeconds)
+{
+    const juce::SpinLock::ScopedLockType lock(gainLock);
+    autoGainDecibels = newAutoGainDecibels;
+    updateTargetGainLocked(rampSeconds);
+}
+
+void CuePlaybackVoice::updateTargetGainLocked(double rampSeconds)
+{
+    auto newTargetGain = juce::Decibels::decibelsToGain(static_cast<float>(cueGainDecibels + autoGainDecibels));
+    if (juce::approximatelyEqual(targetGain, newTargetGain))
+        return;
+
+    targetGain = newTargetGain;
+
+    if (isFadingOutToStop || finished)
+        return;
+
+    if (gainSmoother.isSmoothing())
     {
-        stoppedManually = false;
-        finished = false;
-    }
-
-    if (fadeSeconds <= 0.0)
-    {
-        gainSmoother.setCurrentAndTargetValue(newTargetGain);
-        isFadingOutToStop = false;
-
-        if (stopWhenSilent)
-        {
-            transportSource.stop();
-            finished = true;
-        }
-
+        // フェードイン進行中は現在の到達目標だけ差し替える
+        gainSmoother.setTargetValue(targetGain);
         return;
     }
 
     auto currentGain = gainSmoother.getCurrentValue();
-    auto rampSteps = juce::jmax(1, (int) std::floor(fadeSeconds * juce::jmax(1.0, currentSampleRate)));
-    gainSmoother.reset(rampSteps);
-    gainSmoother.setCurrentAndTargetValue(currentGain);
-
-    if (juce::approximatelyEqual(currentGain, newTargetGain))
+    if (rampSeconds > 0.0)
     {
-        isFadingOutToStop = false;
+        auto rampSteps = juce::jmax(1, static_cast<int>(std::floor(rampSeconds * juce::jmax(1.0, currentSampleRate))));
+        gainSmoother.reset(rampSteps);
+        gainSmoother.setCurrentAndTargetValue(currentGain);
+        gainSmoother.setTargetValue(targetGain);
+    }
+    else
+    {
+        gainSmoother.setCurrentAndTargetValue(targetGain);
+    }
+}
+
+void CuePlaybackVoice::beginGainRamp(float newTargetGain, double fadeSeconds, bool stopWhenSilent)
+{
+    bool shouldStopImmediately = false;
+
+    {
+        const juce::SpinLock::ScopedLockType lock(gainLock);
 
         if (stopWhenSilent)
+            stoppedManually = true;
+        else
         {
-            transportSource.stop();
-            finished = true;
+            stoppedManually = false;
+            finished = false;
         }
 
-        return;
+        if (fadeSeconds <= 0.0)
+        {
+            gainSmoother.setCurrentAndTargetValue(newTargetGain);
+            isFadingOutToStop = false;
+
+            if (stopWhenSilent)
+            {
+                finished = true;
+                shouldStopImmediately = true;
+            }
+        }
+        else
+        {
+            auto currentGain = gainSmoother.getCurrentValue();
+            auto rampSteps = juce::jmax(1, (int) std::floor(fadeSeconds * juce::jmax(1.0, currentSampleRate)));
+            gainSmoother.reset(rampSteps);
+            gainSmoother.setCurrentAndTargetValue(currentGain);
+
+            if (juce::approximatelyEqual(currentGain, newTargetGain))
+            {
+                isFadingOutToStop = false;
+
+                if (stopWhenSilent)
+                {
+                    finished = true;
+                    shouldStopImmediately = true;
+                }
+            }
+            else
+            {
+                gainSmoother.setTargetValue(newTargetGain);
+                isFadingOutToStop = stopWhenSilent;
+            }
+        }
     }
 
-    gainSmoother.setTargetValue(newTargetGain);
-    isFadingOutToStop = stopWhenSilent;
+    if (shouldStopImmediately)
+        transportSource.stop();
 }
 
 void CuePlaybackVoice::start(double startPositionSeconds, double fadeInOverrideSeconds)
@@ -196,20 +274,25 @@ void CuePlaybackVoice::start(double startPositionSeconds, double fadeInOverrideS
 
     auto fadeSeconds = fadeInOverrideSeconds >= 0.0 ? fadeInOverrideSeconds : fadeInSeconds;
 
-    if (fadeSeconds > 0.0)
     {
-        gainSmoother.setCurrentAndTargetValue(0.0f);
-        gainSmoother.reset(currentSampleRate, fadeSeconds);
-        gainSmoother.setTargetValue(targetGain);
-    }
-    else
-    {
-        gainSmoother.setCurrentAndTargetValue(targetGain);
+        const juce::SpinLock::ScopedLockType lock(gainLock);
+
+        if (fadeSeconds > 0.0)
+        {
+            gainSmoother.setCurrentAndTargetValue(0.0f);
+            gainSmoother.reset(currentSampleRate, fadeSeconds);
+            gainSmoother.setTargetValue(targetGain);
+        }
+        else
+        {
+            gainSmoother.setCurrentAndTargetValue(targetGain);
+        }
+
+        finished = false;
+        isFadingOutToStop = false;
+        stoppedManually = false;
     }
 
-    finished = false;
-    isFadingOutToStop = false;
-    stoppedManually = false;
     transportSource.start();
 }
 
@@ -220,5 +303,6 @@ void CuePlaybackVoice::fadeOutAndStop(double fadeSeconds)
 
 bool CuePlaybackVoice::hasFinishedPlaying() const
 {
+    const juce::SpinLock::ScopedLockType lock(gainLock);
     return finished;
 }

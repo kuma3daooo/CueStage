@@ -3,6 +3,7 @@
 #include <JuceHeader.h>
 #include "CueList.h"
 #include "AudioEngine.h"
+#include "LoudnessAnalyzer.h"
 
 // キュー一覧をテーブル形式で表示するコンポーネント。
 // 行クリックで選択、ダブルクリックで再生要求、音源ファイルのドラッグ&ドロップで
@@ -16,10 +17,12 @@ class CueListComponent : public juce::Component,
 {
 public:
     CueListComponent(CueList& cueListToDisplay, AudioEngine& audioEngineToUse,
-                     juce::AudioFormatManager& formatManagerToUse);
+                     juce::AudioFormatManager& formatManagerToUse,
+                     LoudnessCache& loudnessCacheToUse);
     ~CueListComponent() override;
 
     void resized() override;
+    void refreshLoudnessDisplay();
     juce::String getTotalDurationText() const;
     static juce::String formatDuration(double durationSeconds);
 
@@ -50,6 +53,7 @@ private:
         nameColumn,
         colorColumn,
         gainColumn,
+        autoGainColumn,
         fadeColumn,
         loopColumn,
         autoAdvanceColumn,
@@ -67,6 +71,7 @@ private:
     CueList& cueList;
     AudioEngine& audioEngine;
     juce::AudioFormatManager& formatManager;
+    LoudnessCache& loudnessCache;
     juce::TableListBox table;
     juce::String totalDurationText;
     juce::Array<double> rowDurationSeconds;

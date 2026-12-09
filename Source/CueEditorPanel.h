@@ -1,7 +1,9 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include "AudioEngine.h"
 #include "CueList.h"
+#include "LoudnessAnalyzer.h"
 #include "WaveformDisplay.h"
 #include "Utf8Text.h"
 
@@ -11,12 +13,15 @@ class CueEditorPanel : public juce::Component,
                         public juce::ChangeListener
 {
 public:
-    CueEditorPanel(CueList& cueListToEdit, juce::AudioFormatManager& formatManagerToUse);
+    CueEditorPanel(CueList& cueListToEdit, AudioEngine& audioEngineToUse,
+                   juce::AudioFormatManager& formatManagerToUse,
+                   LoudnessCache& loudnessCacheToUse);
     ~CueEditorPanel() override;
 
     void resized() override;
     void paintOverChildren(juce::Graphics& g) override;
     void changeListenerCallback(juce::ChangeBroadcaster* source) override;
+    void refreshLoudnessInfo();
 
     bool isInterestedInFileDrag(const juce::StringArray& files) override;
     void fileDragEnter(const juce::StringArray& files, int x, int y) override;
@@ -31,7 +36,9 @@ private:
     juce::String resolveArtistName(const juce::File& file);
 
     CueList& cueList;
+    AudioEngine& audioEngine;
     juce::AudioFormatManager& formatManager;
+    LoudnessCache& loudnessCache;
 
     juce::Label nameLabel { {}, utf8Text("名前") };
     juce::TextEditor nameEditor;
@@ -48,6 +55,9 @@ private:
 
     juce::Label gainLabel { {}, utf8Text("ゲイン(dB)") };
     juce::Slider gainSlider;
+
+    juce::Label autoGainLabel { {}, utf8Text("自動音量補正") };
+    juce::TextEditor autoGainDisplay;
 
     juce::Label fadeInLabel { {}, utf8Text("フェードイン(秒)") };
     juce::Slider fadeInSlider;

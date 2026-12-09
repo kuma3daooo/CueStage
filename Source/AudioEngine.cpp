@@ -7,6 +7,7 @@ AudioEngine::AudioEngine(juce::AudioFormatManager& formatManagerToUse)
 {
     initialiseAudioDevice();
     loadMasterVolumeSettings();
+    loadAutoVolumeSettings();
 
     readAheadThread.startThread();
 
@@ -49,6 +50,13 @@ juce::File AudioEngine::getMasterVolumeSettingsFile()
     return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
         .getChildFile("CueStage")
         .getChildFile("masterVolume.xml");
+}
+
+juce::File AudioEngine::getAutoVolumeSettingsFile()
+{
+    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+        .getChildFile("CueStage")
+        .getChildFile("autoVolume.xml");
 }
 
 void AudioEngine::applyMasterGainToPlayer()
@@ -136,6 +144,86 @@ void AudioEngine::saveMasterVolumeSettings() const
             + " filePath=" + file.getFullPathName()
             + ", percent=" + juce::String(masterVolumePercent, 1)
             + ", muted=" + juce::String(masterMuted ? "true" : "false"));
+    }
+}
+
+void AudioEngine::setAutoVolumeEnabled(bool shouldEnable)
+{
+    autoVolumeEnabled = shouldEnable;
+}
+
+bool AudioEngine::isAutoVolumeEnabled() const
+{
+    return autoVolumeEnabled;
+}
+
+void AudioEngine::setAutoVolumeTargetLufs(double targetLufs)
+{
+    autoVolumeTargetLufs = juce::jlimit(LoudnessAnalyzer::minTargetLufs,
+                                        LoudnessAnalyzer::maxTargetLufs,
+                                        targetLufs);
+}
+
+double AudioEngine::getAutoVolumeTargetLufs() const
+{
+    return autoVolumeTargetLufs;
+}
+
+void AudioEngine::loadAutoVolumeSettings()
+{
+    auto file = getAutoVolumeSettingsFile();
+
+    if (!file.existsAsFile())
+        return;
+
+    if (auto xml = juce::parseXML(file))
+    {
+        if (!xml->hasTagName("AUTOVOLUME"))
+        {
+            juce::Logger::writeToLog(
+                utf8Text("AudioEngine::loadAutoVolumeSettings: 想定外のXMLタグです。tag=")
+                + xml->getTagName()
+                + ", filePath=" + file.getFullPathName());
+            return;
+        }
+
+        autoVolumeEnabled = xml->getBoolAttribute("enabled", autoVolumeEnabled);
+        autoVolumeTargetLufs = juce::jlimit(
+            LoudnessAnalyzer::minTargetLufs,
+            LoudnessAnalyzer::maxTargetLufs,
+            xml->getDoubleAttribute("targetLufs", autoVolumeTargetLufs));
+        return;
+    }
+
+    juce::Logger::writeToLog(
+        utf8Text("AudioEngine::loadAutoVolumeSettings: 自動音量揃え設定の読み込みに失敗しました。filePath=")
+        + file.getFullPathName());
+}
+
+void AudioEngine::saveAutoVolumeSettings() const
+{
+    auto file = getAutoVolumeSettingsFile();
+    auto parent = file.getParentDirectory();
+
+    if (!parent.createDirectory())
+    {
+        juce::Logger::writeToLog(
+            utf8Text("AudioEngine::saveAutoVolumeSettings: 設定フォルダを作成できません。directory=")
+            + parent.getFullPathName());
+        return;
+    }
+
+    juce::XmlElement xml("AUTOVOLUME");
+    xml.setAttribute("enabled", autoVolumeEnabled);
+    xml.setAttribute("targetLufs", autoVolumeTargetLufs);
+
+    if (!xml.writeTo(file))
+    {
+        juce::Logger::writeToLog(
+            utf8Text("AudioEngine::saveAutoVolumeSettings: 自動音量揃え設定の保存に失敗しました。")
+            + " filePath=" + file.getFullPathName()
+            + ", enabled=" + juce::String(autoVolumeEnabled ? "true" : "false")
+            + ", targetLufs=" + juce::String(autoVolumeTargetLufs, 1));
     }
 }
 
@@ -289,7 +377,8 @@ juce::String AudioEngine::setActiveOutputChannelPair(int pairIndex)
     return errorMessage;
 }
 
-bool AudioEngine::playCue(const Cue& cue, double startPositionSeconds, double fadeInOverrideSeconds)
+bool AudioEngine::playCue(const Cue& cue, double startPositionSeconds, double fadeInOverrideSeconds,
+                          double autoGainDecibels)
 {
     // オーディオファイル未設定のキューは「待機キュー」として扱い、
     // 指定秒数だけ再生中の状態を維持したあと自然終了させる
@@ -303,7 +392,7 @@ bool AudioEngine::playCue(const Cue& cue, double startPositionSeconds, double fa
         return true;
     }
 
-    auto newVoice = std::make_unique<CuePlaybackVoice>(cue, formatManager, readAheadThread);
+    auto newVoice = std::make_unique<CuePlaybackVoice>(cue, formatManager, readAheadThread, autoGainDecibels);
 
     if (!newVoice->isValid())
     {
@@ -399,6 +488,31 @@ void AudioEngine::updatePlayingCueFadeDurations(const juce::String& cueId, doubl
     {
         if (voice->getCueId() == cueId && !voice->hasFinishedPlaying())
             voice->setFadeDurations(fadeInSeconds, fadeOutSeconds);
+    }
+}
+
+void AudioEngine::updatePlayingCueGain(const juce::String& cueId, double cueGainDecibels, double autoGainDecibels)
+{
+    const juce::ScopedLock lock(voicesLock);
+
+    for (auto* voice : activeVoices)
+    {
+        if (voice->getCueId() == cueId && !voice->hasFinishedPlaying())
+            voice->setGainDecibels(cueGainDecibels, autoGainDecibels);
+    }
+}
+
+void AudioEngine::updatePlayingAutoGainForAllVoices(const std::function<double(const juce::File&)>& gainResolver)
+{
+    if (gainResolver == nullptr)
+        return;
+
+    const juce::ScopedLock lock(voicesLock);
+
+    for (auto* voice : activeVoices)
+    {
+        if (!voice->hasFinishedPlaying())
+            voice->setAutoGainDecibels(gainResolver(voice->getAudioFile()));
     }
 }
 

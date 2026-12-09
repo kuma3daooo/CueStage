@@ -10,8 +10,8 @@
 
 MainComponent::MainComponent()
     : audioEngine(formatManager),
-      cueListComponent(cueList, audioEngine, formatManager),
-      cueEditorPanel(cueList, formatManager)
+      cueListComponent(cueList, audioEngine, formatManager, loudnessCache),
+      cueEditorPanel(cueList, audioEngine, formatManager, loudnessCache)
 {
     formatManager.registerBasicFormats();
     formatManager.registerFormat(new OpusAudioFormat(), false);
@@ -37,6 +37,7 @@ MainComponent::MainComponent()
     addAndMakeVisible(saveButton);
     addAndMakeVisible(settingsButton);
     addAndMakeVisible(randomToggle);
+    addAndMakeVisible(autoVolumeToggle);
     addAndMakeVisible(fadeInButton);
     addAndMakeVisible(fadeOutButton);
     addAndMakeVisible(interruptButton);
@@ -95,6 +96,19 @@ MainComponent::MainComponent()
     masterMuteButton.onClick = [this] { toggleMasterMute(); };
     refreshMasterVolumeControls();
 
+    autoVolumeTargetLabel.setJustificationType(juce::Justification::centredRight);
+    autoVolumeTargetLabel.setColour(juce::Label::textColourId, juce::Colours::white);
+    autoVolumeTargetSlider.setRange(LoudnessAnalyzer::minTargetLufs, LoudnessAnalyzer::maxTargetLufs, 0.5);
+    autoVolumeTargetSlider.setTextValueSuffix(" LUFS");
+    autoVolumeTargetSlider.setSliderStyle(juce::Slider::LinearHorizontal);
+    autoVolumeTargetSlider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 84, 22);
+    autoVolumeTargetSlider.setMouseClickGrabsKeyboardFocus(false);
+    autoVolumeTargetSlider.onValueChange = [this] { handleAutoVolumeTargetChanged(); };
+
+    autoVolumeToggle.onClick = [this] { applyAutoVolumeEnabled(autoVolumeToggle.getToggleState()); };
+    settingsAutoVolumeToggle.onClick = [this] { applyAutoVolumeEnabled(settingsAutoVolumeToggle.getToggleState()); };
+    refreshAutoVolumeControls();
+
     goButton.onClick = [this] { goCue(); };
     playButton.onClick = [this] { playSelectedCue(); };
     stopButton.onClick = [this] { stopSelectedCue(); };
@@ -149,6 +163,8 @@ MainComponent::MainComponent()
         button->setMouseClickGrabsKeyboardFocus(false);
     }
     randomToggle.setMouseClickGrabsKeyboardFocus(false);
+    autoVolumeToggle.setMouseClickGrabsKeyboardFocus(false);
+    settingsAutoVolumeToggle.setMouseClickGrabsKeyboardFocus(false);
     outputPairCombo.setMouseClickGrabsKeyboardFocus(false);
 
     cueListComponent.onCuePlayRequested = [this](int index)
@@ -168,11 +184,12 @@ MainComponent::MainComponent()
     addKeyListener(commandManager.getKeyMappings());
     commandManager.getKeyMappings()->addChangeListener(this);
     cueList.addChangeListener(this);
+    loudnessCache.addChangeListener(this);
     audioEngine.getDeviceManager().addChangeListener(this);
     refreshInterruptStatus();
     refreshOutputPairSelector();
     refreshNowPlayingLabel();
-    totalDurationLabel.setText(cueListComponent.getTotalDurationText(), juce::dontSendNotification);
+    refreshTotalDurationLabel();
     startTimerHz(4);
 
     setWantsKeyboardFocus(true);
@@ -183,9 +200,11 @@ MainComponent::~MainComponent()
 {
     stopTimer();
     audioEngine.getDeviceManager().removeChangeListener(this);
+    loudnessCache.removeChangeListener(this);
     cueList.removeChangeListener(this);
     commandManager.getKeyMappings()->removeChangeListener(this);
     audioEngine.saveMasterVolumeSettings();
+    audioEngine.saveAutoVolumeSettings();
     saveKeyMappings();
 }
 
@@ -313,6 +332,8 @@ void MainComponent::resized()
     auto secondRow = area.removeFromTop(32);
     randomToggle.setBounds(secondRow.removeFromLeft(110));
     secondRow.removeFromLeft(4);
+    autoVolumeToggle.setBounds(secondRow.removeFromLeft(126));
+    secondRow.removeFromLeft(8);
     interruptButton.setBounds(secondRow.removeFromLeft(88));
     secondRow.removeFromLeft(12);
     fadeInButton.setBounds(secondRow.removeFromLeft(156));
@@ -374,7 +395,8 @@ void MainComponent::getAllCommands(juce::Array<juce::CommandID>& commands)
                         commandPlayForcedInterrupt,
                         commandShowInterruptSettings,
                         commandPlayPreviousSong,
-                        commandPlayNextSong });
+                        commandPlayNextSong,
+                        commandToggleAutoVolume });
 }
 
 void MainComponent::getCommandInfo(juce::CommandID commandID, juce::ApplicationCommandInfo& result)
@@ -513,6 +535,12 @@ void MainComponent::getCommandInfo(juce::CommandID commandID, juce::ApplicationC
             result.setActive(canPlayAdjacentSong(1));
             break;
 
+        case commandToggleAutoVolume:
+            result.setInfo(utf8Text("自動音量揃えの切替"),
+                           utf8Text("各ファイルの音量をラウドネス基準で自動で揃える機能のON/OFFを切り替えます"),
+                           playbackCategory, 0);
+            break;
+
         default:
             break;
     }
@@ -542,6 +570,9 @@ bool MainComponent::perform(const InvocationInfo& info)
         case commandShowInterruptSettings: showInterruptSettings(); return true;
         case commandPlayPreviousSong:     playAdjacentSong(-1);  return true;
         case commandPlayNextSong:         playAdjacentSong(1);   return true;
+        case commandToggleAutoVolume:
+            applyAutoVolumeEnabled(!audioEngine.isAutoVolumeEnabled());
+            return true;
         default:                       break;
     }
 
@@ -556,7 +587,17 @@ void MainComponent::changeListenerCallback(juce::ChangeBroadcaster* source)
         prunePlayedCueIds();
         refreshInterruptStatus();
         refreshNowPlayingLabel();
-        totalDurationLabel.setText(cueListComponent.getTotalDurationText(), juce::dontSendNotification);
+        scheduleLoudnessAnalysisForAllCues();
+        refreshTotalDurationLabel();
+        return;
+    }
+
+    if (source == &loudnessCache)
+    {
+        applyAutoVolumeToPlayingVoices();
+        cueListComponent.refreshLoudnessDisplay();
+        cueEditorPanel.refreshLoudnessInfo();
+        refreshTotalDurationLabel();
         return;
     }
 
@@ -655,6 +696,83 @@ void MainComponent::toggleMasterMute()
     audioEngine.saveMasterVolumeSettings();
 }
 
+void MainComponent::refreshAutoVolumeControls()
+{
+    auto enabled = audioEngine.isAutoVolumeEnabled();
+    autoVolumeToggle.setToggleState(enabled, juce::dontSendNotification);
+    settingsAutoVolumeToggle.setToggleState(enabled, juce::dontSendNotification);
+    autoVolumeTargetSlider.setValue(audioEngine.getAutoVolumeTargetLufs(), juce::dontSendNotification);
+}
+
+void MainComponent::applyAutoVolumeEnabled(bool shouldEnable)
+{
+    audioEngine.setAutoVolumeEnabled(shouldEnable);
+    refreshAutoVolumeControls();
+    audioEngine.saveAutoVolumeSettings();
+    applyAutoVolumeToPlayingVoices();
+    cueListComponent.refreshLoudnessDisplay();
+    cueEditorPanel.refreshLoudnessInfo();
+    refreshTotalDurationLabel();
+}
+
+void MainComponent::handleAutoVolumeTargetChanged()
+{
+    audioEngine.setAutoVolumeTargetLufs(autoVolumeTargetSlider.getValue());
+    audioEngine.saveAutoVolumeSettings();
+    applyAutoVolumeToPlayingVoices();
+    cueListComponent.refreshLoudnessDisplay();
+    cueEditorPanel.refreshLoudnessInfo();
+}
+
+void MainComponent::applyAutoVolumeToPlayingVoices()
+{
+    auto enabled = audioEngine.isAutoVolumeEnabled();
+    auto targetLufs = audioEngine.getAutoVolumeTargetLufs();
+
+    audioEngine.updatePlayingAutoGainForAllVoices([this, enabled, targetLufs](const juce::File& file)
+    {
+        return loudnessCache.computeEffectiveGain(file, enabled, targetLufs).gainDecibels;
+    });
+}
+
+void MainComponent::scheduleLoudnessAnalysisForAllCues()
+{
+    juce::Array<juce::File> filesToAnalyze;
+
+    for (int index = 0; index < cueList.getNumCues(); ++index)
+    {
+        const auto& file = cueList.getCue(index).audioFile;
+        if (file.existsAsFile())
+            filesToAnalyze.addIfNotAlreadyThere(file);
+    }
+
+    if (cueList.getInterruptSourceKind() == CueList::InterruptSourceKind::file)
+    {
+        const auto& interruptFile = cueList.getInterruptFile();
+        if (interruptFile.existsAsFile())
+            filesToAnalyze.addIfNotAlreadyThere(interruptFile);
+    }
+
+    if (!filesToAnalyze.isEmpty())
+    {
+        loudnessCache.requestAnalysis(filesToAnalyze);
+        cueListComponent.refreshLoudnessDisplay();
+        cueEditorPanel.refreshLoudnessInfo();
+    }
+}
+
+void MainComponent::refreshTotalDurationLabel()
+{
+    auto text = cueListComponent.getTotalDurationText();
+    auto pendingCount = loudnessCache.getPendingCount();
+
+    if (pendingCount > 0)
+        text += utf8Text("    |    音量解析中 (残り ") + juce::String(pendingCount) + utf8Text(" 件)...");
+
+    totalDurationLabel.setText(text, juce::dontSendNotification);
+    repaint(totalDurationLabel.getBounds());
+}
+
 //==============================================================================
 // キュー操作・再生関連
 
@@ -714,7 +832,15 @@ void MainComponent::removeSelectedCue()
 bool MainComponent::startCuePlayback(const Cue& cue, double startPositionSeconds, bool notifyOnFailure, bool countInRandomCycle,
                                     double fadeInOverrideSeconds)
 {
-    if (audioEngine.playCue(cue, startPositionSeconds, fadeInOverrideSeconds))
+    if (cue.audioFile != juce::File())
+        loudnessCache.requestAnalysis(cue.audioFile);
+
+    auto autoGainDecibels = loudnessCache.computeEffectiveGain(
+        cue.audioFile,
+        audioEngine.isAutoVolumeEnabled(),
+        audioEngine.getAutoVolumeTargetLufs()).gainDecibels;
+
+    if (audioEngine.playCue(cue, startPositionSeconds, fadeInOverrideSeconds, autoGainDecibels))
     {
         if (countInRandomCycle && cueList.isRandomPlaybackEnabled())
         {
@@ -1143,6 +1269,9 @@ void MainComponent::showAppSettings()
             outputPairLabel,
             outputPairCombo,
             audioSettingsButton,
+            settingsAutoVolumeToggle,
+            autoVolumeTargetLabel,
+            autoVolumeTargetSlider,
             toolbarFadeInLabel,
             toolbarFadeInSlider,
             toolbarFadeOutLabel,

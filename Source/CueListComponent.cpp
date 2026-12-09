@@ -3,10 +3,12 @@
 #include "Utf8Text.h"
 
 CueListComponent::CueListComponent(CueList& cueListToDisplay, AudioEngine& audioEngineToUse,
-                                   juce::AudioFormatManager& formatManagerToUse)
+                                   juce::AudioFormatManager& formatManagerToUse,
+                                   LoudnessCache& loudnessCacheToUse)
     : cueList(cueListToDisplay),
       audioEngine(audioEngineToUse),
       formatManager(formatManagerToUse),
+      loudnessCache(loudnessCacheToUse),
       table("cueListTable", this)
 {
     auto& header = table.getHeader();
@@ -14,7 +16,8 @@ CueListComponent::CueListComponent(CueList& cueListToDisplay, AudioEngine& audio
     header.addColumn("#", cueNumberColumn, 40);
     header.addColumn(utf8Text("名前"), nameColumn, 160);
     header.addColumn(utf8Text("色"), colorColumn, 40);
-    header.addColumn(utf8Text("ゲイン"), gainColumn, 80);
+    header.addColumn(utf8Text("ゲイン"), gainColumn, 72);
+    header.addColumn(utf8Text("自動補正"), autoGainColumn, 88);
     header.addColumn(utf8Text("フェード"), fadeColumn, 130);
     header.addColumn(utf8Text("ループ"), loopColumn, 60);
     header.addColumn(utf8Text("自動"), autoAdvanceColumn, 48);
@@ -137,6 +140,11 @@ void CueListComponent::timerCallback()
 void CueListComponent::resized()
 {
     table.setBounds(getLocalBounds());
+}
+
+void CueListComponent::refreshLoudnessDisplay()
+{
+    table.repaint();
 }
 
 void CueListComponent::paintOverChildren(juce::Graphics& g)
@@ -275,6 +283,62 @@ void CueListComponent::paintCell(juce::Graphics& g, int rowNumber, int columnId,
         case gainColumn:
             g.drawText(juce::String(cue.gainDecibels, 1) + " dB", 4, 0, width - 8, height, juce::Justification::centredLeft);
             break;
+
+        case autoGainColumn:
+        {
+            if (cue.audioFile == juce::File())
+            {
+                g.setColour(juce::Colours::grey);
+                g.drawText("-", 4, 0, width - 8, height, juce::Justification::centredLeft);
+                break;
+            }
+
+            LoudnessMeasurement measurement;
+            if (loudnessCache.getMeasurement(cue.audioFile, measurement))
+            {
+                if (!measurement.valid)
+                {
+                    g.setColour(juce::Colours::grey);
+                    g.drawText("---", 4, 0, width - 8, height, juce::Justification::centredLeft);
+                }
+                else if (measurement.isSilent)
+                {
+                    g.setColour(juce::Colours::grey);
+                    g.drawText(utf8Text("無音"), 4, 0, width - 8, height, juce::Justification::centredLeft);
+                }
+                else
+                {
+                    auto norm = LoudnessAnalyzer::calculateNormalizationGain(
+                        measurement, audioEngine.getAutoVolumeTargetLufs());
+                    auto sign = norm.gainDecibels >= 0.0 ? "+" : "";
+                    auto text = juce::String(sign) + juce::String(norm.gainDecibels, 1) + " dB";
+                    if (norm.peakLimited)
+                        text += "*";
+
+                    if (audioEngine.isAutoVolumeEnabled())
+                    {
+                        g.setColour(norm.peakLimited ? juce::Colour(0xffffc470) : juce::Colour(0xff8ad8ff));
+                        g.drawText(text, 4, 0, width - 8, height, juce::Justification::centredLeft);
+                    }
+                    else
+                    {
+                        g.setColour(juce::Colours::grey);
+                        g.drawText("(" + text + ")", 4, 0, width - 8, height, juce::Justification::centredLeft);
+                    }
+                }
+            }
+            else if (loudnessCache.isFilePending(cue.audioFile))
+            {
+                g.setColour(juce::Colours::lightgrey.withAlpha(0.75f));
+                g.drawText(utf8Text("解析中..."), 4, 0, width - 8, height, juce::Justification::centredLeft);
+            }
+            else
+            {
+                g.setColour(juce::Colours::grey);
+                g.drawText("---", 4, 0, width - 8, height, juce::Justification::centredLeft);
+            }
+            break;
+        }
 
         case fadeColumn:
             if (cue.audioFile == juce::File())

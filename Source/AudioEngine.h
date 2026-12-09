@@ -3,6 +3,7 @@
 #include <JuceHeader.h>
 #include "Cue.h"
 #include "CuePlaybackVoice.h"
+#include "LoudnessAnalyzer.h"
 
 // オーディオデバイスの管理と、複数キューの同時再生を統括するクラス。
 // 内部でjuce::MixerAudioSourceを使い、複数のCuePlaybackVoiceを合成して
@@ -33,6 +34,14 @@ public:
     void loadMasterVolumeSettings();
     void saveMasterVolumeSettings() const;
 
+    // 各ファイルの音量を自動で揃える(LUFSノーマライズ)設定
+    void setAutoVolumeEnabled(bool shouldEnable);
+    bool isAutoVolumeEnabled() const;
+    void setAutoVolumeTargetLufs(double targetLufs);
+    double getAutoVolumeTargetLufs() const;
+    void loadAutoVolumeSettings();
+    void saveAutoVolumeSettings() const;
+
     // 再生中のキューを、割り込み後に続きから戻すために保持する情報
     struct PlaybackSnapshot
     {
@@ -45,13 +54,19 @@ public:
     // 再生の開始に成功したかどうかを返す(オーディオファイルが無効な場合などはfalse)。
     // startPositionSeconds はファイル先頭からの開始位置(秒)。待機キューでは使わない。
     // fadeInOverrideSeconds が 0 以上のときは、その秒数で無音から再生を始める。
-    bool playCue(const Cue& cue, double startPositionSeconds = 0.0, double fadeInOverrideSeconds = -1.0);
+    // autoGainDecibels は自動音量揃えによる追加のゲイン補正(dB)。
+    bool playCue(const Cue& cue, double startPositionSeconds = 0.0, double fadeInOverrideSeconds = -1.0,
+                 double autoGainDecibels = 0.0);
     // 鳴っているキューの音量を、再生位置を保ったまま設定音量まで上げる。鳴っていなければ false。
     bool fadeInPlayingCue(const juce::String& cueId, double fadeSeconds);
     // 鳴っているキューを指定秒数で無音にし、終わったら止める。
     void fadeOutPlayingCue(const juce::String& cueId, double fadeSeconds);
     // 再生中ボイスが次の停止で使うフェード秒だけを更新する。進行中の音量変化は変えない。
     void updatePlayingCueFadeDurations(const juce::String& cueId, double fadeInSeconds, double fadeOutSeconds);
+    // 再生中ボイスの個別ゲインと自動音量揃えゲインを滑らかに更新する。
+    void updatePlayingCueGain(const juce::String& cueId, double cueGainDecibels, double autoGainDecibels);
+    // 再生中の全ボイスに対して、ファイルごとの自動音量揃え補正ゲインを再計算して適用する。
+    void updatePlayingAutoGainForAllVoices(const std::function<double(const juce::File&)>& gainResolver);
     void stopCue(const juce::String& cueId, bool useFadeOut);
     void stopAll(bool useFadeOut);
     bool isCuePlaying(const juce::String& cueId) const;
@@ -85,6 +100,7 @@ private:
     void applyMasterGainToPlayer();
     static juce::File getDeviceStateFile();
     static juce::File getMasterVolumeSettingsFile();
+    static juce::File getAutoVolumeSettingsFile();
 
     juce::AudioFormatManager& formatManager;
     juce::AudioDeviceManager deviceManager;
@@ -101,6 +117,8 @@ private:
 
     double masterVolumePercent = 100.0;
     bool masterMuted = false;
+    bool autoVolumeEnabled = true;
+    double autoVolumeTargetLufs = LoudnessAnalyzer::defaultTargetLufs;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AudioEngine)
 };

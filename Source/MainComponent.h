@@ -4,6 +4,7 @@
 #include "Cue.h"
 #include "CueList.h"
 #include "AudioEngine.h"
+#include "LoudnessAnalyzer.h"
 #include "CueListComponent.h"
 #include "CueEditorPanel.h"
 #include "Utf8Text.h"
@@ -58,7 +59,8 @@ private:
         commandPlayForcedInterrupt,
         commandShowInterruptSettings,
         commandPlayPreviousSong,
-        commandPlayNextSong
+        commandPlayNextSong,
+        commandToggleAutoVolume
     };
 
     struct InterruptSession
@@ -132,9 +134,17 @@ private:
     void handleMasterVolumeSliderChanged();
     void toggleMasterMute();
 
+    void refreshAutoVolumeControls();
+    void applyAutoVolumeEnabled(bool shouldEnable);
+    void handleAutoVolumeTargetChanged();
+    void applyAutoVolumeToPlayingVoices();
+    void scheduleLoudnessAnalysisForAllCues();
+    void refreshTotalDurationLabel();
+
     juce::AudioFormatManager formatManager;
     CueList cueList;
     AudioEngine audioEngine;
+    LoudnessCache loudnessCache;
 
     CueListComponent cueListComponent;
     CueEditorPanel cueEditorPanel;
@@ -156,6 +166,10 @@ private:
     juce::TextButton audioSettingsButton { utf8Text("オーディオデバイス") };
     juce::TextButton keyMappingsButton { utf8Text("ショートカット") };
     juce::ToggleButton randomToggle { utf8Text("ランダム") };
+    juce::ToggleButton autoVolumeToggle { utf8Text("自動音量揃え") };
+    juce::ToggleButton settingsAutoVolumeToggle { utf8Text("各ファイルの音量を自動で揃える") };
+    juce::Label autoVolumeTargetLabel { {}, utf8Text("目標音量") };
+    juce::Slider autoVolumeTargetSlider;
     juce::Label toolbarFadeInLabel { {}, utf8Text("イン") };
     juce::Slider toolbarFadeInSlider;
     juce::TextButton fadeInButton { utf8Text("フェードイン") };

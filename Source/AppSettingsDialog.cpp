@@ -9,6 +9,9 @@ namespace AppSettingsDialog
         SettingsContent(juce::Label& outputPairLabelToUse,
                         juce::ComboBox& outputPairComboToUse,
                         juce::TextButton& audioDeviceButtonToUse,
+                        juce::ToggleButton& autoVolumeToggleToUse,
+                        juce::Label& autoVolumeTargetLabelToUse,
+                        juce::Slider& autoVolumeTargetSliderToUse,
                         juce::Label& fadeInLabelToUse,
                         juce::Slider& fadeInSliderToUse,
                         juce::Label& fadeOutLabelToUse,
@@ -19,6 +22,9 @@ namespace AppSettingsDialog
             : outputPairLabel(outputPairLabelToUse),
               outputPairCombo(outputPairComboToUse),
               audioDeviceButton(audioDeviceButtonToUse),
+              autoVolumeToggle(autoVolumeToggleToUse),
+              autoVolumeTargetLabel(autoVolumeTargetLabelToUse),
+              autoVolumeTargetSlider(autoVolumeTargetSliderToUse),
               fadeInLabel(fadeInLabelToUse),
               fadeInSlider(fadeInSliderToUse),
               fadeOutLabel(fadeOutLabelToUse),
@@ -28,6 +34,7 @@ namespace AppSettingsDialog
               keyMappingsButton(keyMappingsButtonToUse)
         {
             configureHeading(outputHeading, utf8Text("出力"));
+            configureHeading(autoVolumeHeading, utf8Text("自動音量揃え"));
             configureHeading(fadeHeading, utf8Text("フェード"));
             configureHeading(otherHeading, utf8Text("その他"));
 
@@ -35,6 +42,10 @@ namespace AppSettingsDialog
             addAndMakeVisible(outputPairLabel);
             addAndMakeVisible(outputPairCombo);
             addAndMakeVisible(audioDeviceButton);
+            addAndMakeVisible(autoVolumeHeading);
+            addAndMakeVisible(autoVolumeToggle);
+            addAndMakeVisible(autoVolumeTargetLabel);
+            addAndMakeVisible(autoVolumeTargetSlider);
             addAndMakeVisible(fadeHeading);
             addAndMakeVisible(fadeInLabel);
             addAndMakeVisible(fadeInSlider);
@@ -45,7 +56,7 @@ namespace AppSettingsDialog
             addAndMakeVisible(interruptSettingsButton);
             addAndMakeVisible(keyMappingsButton);
 
-            setSize(560, 500);
+            setSize(580, 680);
         }
 
         void paint(juce::Graphics& g) override
@@ -57,6 +68,11 @@ namespace AppSettingsDialog
                 outputHintArea,
                 juce::Justification::topLeft,
                 3);
+            g.drawFittedText(
+                utf8Text("各ファイルの聴感上の音量(LUFS)をバックグラウンドで解析し、目標音量に自動で揃えて再生します。音割れを防ぐためピークは -1.0 dBFS 以下に制限されます。各キューのゲインは揃えた状態からの微調整として使えます。"),
+                autoVolumeHintArea,
+                juce::Justification::topLeft,
+                4);
             g.drawFittedText(
                 utf8Text("フェードインとフェードアウトのボタンは、この秒数で音量を変えます。全キューに適用は、各キューに保存されているフェード秒をこの値へ書き換えます。適用後も、キューごとに変更できます。"),
                 fadeHintArea,
@@ -76,6 +92,16 @@ namespace AppSettingsDialog
             outputPairCombo.setBounds(outputRow);
             area.removeFromTop(8);
             audioDeviceButton.setBounds(area.removeFromTop(32).removeFromLeft(180));
+
+            area.removeFromTop(18);
+            autoVolumeHeading.setBounds(area.removeFromTop(26));
+            autoVolumeHintArea = area.removeFromTop(64);
+            area.removeFromTop(6);
+            autoVolumeToggle.setBounds(area.removeFromTop(28));
+            area.removeFromTop(6);
+            auto targetRow = area.removeFromTop(32);
+            autoVolumeTargetLabel.setBounds(targetRow.removeFromLeft(88));
+            autoVolumeTargetSlider.setBounds(targetRow);
 
             area.removeFromTop(18);
             fadeHeading.setBounds(area.removeFromTop(26));
@@ -112,6 +138,9 @@ namespace AppSettingsDialog
         juce::Label& outputPairLabel;
         juce::ComboBox& outputPairCombo;
         juce::TextButton& audioDeviceButton;
+        juce::ToggleButton& autoVolumeToggle;
+        juce::Label& autoVolumeTargetLabel;
+        juce::Slider& autoVolumeTargetSlider;
         juce::Label& fadeInLabel;
         juce::Slider& fadeInSlider;
         juce::Label& fadeOutLabel;
@@ -121,9 +150,11 @@ namespace AppSettingsDialog
         juce::TextButton& keyMappingsButton;
 
         juce::Label outputHeading;
+        juce::Label autoVolumeHeading;
         juce::Label fadeHeading;
         juce::Label otherHeading;
         juce::Rectangle<int> outputHintArea;
+        juce::Rectangle<int> autoVolumeHintArea;
         juce::Rectangle<int> fadeHintArea;
     };
 
@@ -135,7 +166,7 @@ namespace AppSettingsDialog
         {
             setUsingNativeTitleBar(true);
             setResizable(true, false);
-            setResizeLimits(480, 460, 900, 800);
+            setResizeLimits(500, 620, 900, 900);
         }
 
         void closeButtonPressed() override
@@ -147,6 +178,9 @@ namespace AppSettingsDialog
     std::unique_ptr<juce::DialogWindow> create(juce::Label& outputPairLabel,
                                                 juce::ComboBox& outputPairCombo,
                                                 juce::TextButton& audioDeviceButton,
+                                                juce::ToggleButton& autoVolumeToggle,
+                                                juce::Label& autoVolumeTargetLabel,
+                                                juce::Slider& autoVolumeTargetSlider,
                                                 juce::Label& fadeInLabel,
                                                 juce::Slider& fadeInSlider,
                                                 juce::Label& fadeOutLabel,
@@ -159,6 +193,9 @@ namespace AppSettingsDialog
             outputPairLabel,
             outputPairCombo,
             audioDeviceButton,
+            autoVolumeToggle,
+            autoVolumeTargetLabel,
+            autoVolumeTargetSlider,
             fadeInLabel,
             fadeInSlider,
             fadeOutLabel,

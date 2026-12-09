@@ -2,9 +2,13 @@
 #include "AudioFileDrop.h"
 #include "AudioMetadata.h"
 
-CueEditorPanel::CueEditorPanel(CueList& cueListToEdit, juce::AudioFormatManager& formatManagerToUse)
+CueEditorPanel::CueEditorPanel(CueList& cueListToEdit, AudioEngine& audioEngineToUse,
+                               juce::AudioFormatManager& formatManagerToUse,
+                               LoudnessCache& loudnessCacheToUse)
     : cueList(cueListToEdit),
+      audioEngine(audioEngineToUse),
       formatManager(formatManagerToUse),
+      loudnessCache(loudnessCacheToUse),
       waveformDisplay(formatManagerToUse)
 {
     addAndMakeVisible(nameLabel);
@@ -18,6 +22,8 @@ CueEditorPanel::CueEditorPanel(CueList& cueListToEdit, juce::AudioFormatManager&
     addAndMakeVisible(artistDisplay);
     addAndMakeVisible(gainLabel);
     addAndMakeVisible(gainSlider);
+    addAndMakeVisible(autoGainLabel);
+    addAndMakeVisible(autoGainDisplay);
     addAndMakeVisible(fadeInLabel);
     addAndMakeVisible(fadeInSlider);
     addAndMakeVisible(fadeOutLabel);
@@ -31,6 +37,7 @@ CueEditorPanel::CueEditorPanel(CueList& cueListToEdit, juce::AudioFormatManager&
 
     fileDisplay.setReadOnly(true);
     artistDisplay.setReadOnly(true);
+    autoGainDisplay.setReadOnly(true);
 
     gainSlider.setRange(-60.0, 12.0, 0.1);
     gainSlider.setTextValueSuffix(" dB");
@@ -103,6 +110,11 @@ void CueEditorPanel::resized()
     row = area.removeFromTop(24);
     gainLabel.setBounds(row.removeFromLeft(120));
     gainSlider.setBounds(row);
+    area.removeFromTop(4);
+
+    row = area.removeFromTop(24);
+    autoGainLabel.setBounds(row.removeFromLeft(120));
+    autoGainDisplay.setBounds(row);
     area.removeFromTop(4);
 
     row = area.removeFromTop(24);
@@ -284,6 +296,7 @@ void CueEditorPanel::refreshFromSelectedCue()
         colorButton.setColour(juce::TextButton::buttonColourId, cue.colorLabel);
 
         waveformDisplay.setAudioFile(cue.audioFile);
+        refreshLoudnessInfo();
     }
     else
     {
@@ -291,10 +304,68 @@ void CueEditorPanel::refreshFromSelectedCue()
         fileDisplay.setText({}, juce::dontSendNotification);
         artistDisplay.setText({}, juce::dontSendNotification);
         artistDisplay.setTextToShowWhenEmpty({}, juce::Colours::grey);
+        autoGainDisplay.setText({}, juce::dontSendNotification);
         waveformDisplay.setAudioFile(juce::File());
     }
 
     isUpdatingFromModel = false;
+}
+
+void CueEditorPanel::refreshLoudnessInfo()
+{
+    auto selectedIndex = cueList.getSelectedIndex();
+    if (!juce::isPositiveAndBelow(selectedIndex, cueList.getNumCues()))
+    {
+        autoGainDisplay.setText({}, juce::dontSendNotification);
+        return;
+    }
+
+    const auto& cue = cueList.getCue(selectedIndex);
+    if (cue.audioFile == juce::File())
+    {
+        autoGainDisplay.setText(utf8Text("(ファイル未設定)"), juce::dontSendNotification);
+        return;
+    }
+
+    LoudnessMeasurement measurement;
+    if (loudnessCache.getMeasurement(cue.audioFile, measurement))
+    {
+        if (!measurement.valid)
+        {
+            autoGainDisplay.setText(utf8Text("測定不可"), juce::dontSendNotification);
+            return;
+        }
+
+        if (measurement.isSilent)
+        {
+            autoGainDisplay.setText(utf8Text("無音のため補正なし (0.0 dB)"), juce::dontSendNotification);
+            return;
+        }
+
+        auto norm = LoudnessAnalyzer::calculateNormalizationGain(
+            measurement, audioEngine.getAutoVolumeTargetLufs());
+        auto sign = norm.gainDecibels >= 0.0 ? "+" : "";
+        auto gainText = juce::String(sign) + juce::String(norm.gainDecibels, 1) + " dB";
+        auto detailText = " (" + juce::String(measurement.integratedLufs, 1)
+            + " LUFS / Peak " + juce::String(measurement.samplePeakDbfs, 1) + " dBFS)";
+
+        if (audioEngine.isAutoVolumeEnabled())
+        {
+            auto summary = gainText + (norm.peakLimited ? utf8Text(" [ピーク制限]") : juce::String()) + detailText;
+            autoGainDisplay.setText(summary, juce::dontSendNotification);
+        }
+        else
+        {
+            auto summary = utf8Text("OFF (候補 ") + gainText + ")" + detailText;
+            autoGainDisplay.setText(summary, juce::dontSendNotification);
+        }
+        return;
+    }
+
+    if (loudnessCache.isFilePending(cue.audioFile))
+        autoGainDisplay.setText(utf8Text("解析中..."), juce::dontSendNotification);
+    else
+        autoGainDisplay.setText(utf8Text("未解析"), juce::dontSendNotification);
 }
 
 juce::String CueEditorPanel::resolveArtistName(const juce::File& file)
@@ -333,6 +404,11 @@ void CueEditorPanel::applyChangesToSelectedCue()
     cue.waitSeconds = waitSlider.getValue();
     cue.autoAdvanceEnabled = autoAdvanceToggle.getToggleState();
     cue.loopEnabled = loopToggle.getToggleState();
+
+    auto autoGain = loudnessCache.computeEffectiveGain(
+        cue.audioFile, audioEngine.isAutoVolumeEnabled(), audioEngine.getAutoVolumeTargetLufs()).gainDecibels;
+    audioEngine.updatePlayingCueGain(cue.id, cue.gainDecibels, autoGain);
+    audioEngine.updatePlayingCueFadeDurations(cue.id, cue.fadeInSeconds, cue.fadeOutSeconds);
 
     cueList.sendChangeMessage();
 }

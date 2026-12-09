@@ -10,7 +10,8 @@ class CuePlaybackVoice : public juce::AudioSource
 {
 public:
     CuePlaybackVoice(const Cue& cueToPlay, juce::AudioFormatManager& formatManagerToUse,
-                      juce::TimeSliceThread& readAheadThreadToUse);
+                      juce::TimeSliceThread& readAheadThreadToUse,
+                      double autoGainDecibelsToUse = 0.0);
     ~CuePlaybackVoice() override;
 
     // オーディオファイルの読み込みに成功したかどうか
@@ -31,6 +32,10 @@ public:
     // 次の再生開始・停止で使う秒数だけを更新する。進行中の音量変化は変えない。
     void setFadeDurations(double newFadeInSeconds, double newFadeOutSeconds);
 
+    // 再生中のゲイン(キュー個別ゲインと自動音量揃え補正ゲイン)を滑らかに更新する。
+    void setGainDecibels(double newCueGainDecibels, double newAutoGainDecibels, double rampSeconds = 0.05);
+    void setAutoGainDecibels(double newAutoGainDecibels, double rampSeconds = 0.05);
+
     double getCurrentPositionSeconds() const;
     double getLengthInSeconds() const;
 
@@ -45,22 +50,28 @@ public:
     bool wasStoppedManually() const { return stoppedManually; }
 
     juce::String getCueId() const { return cueId; }
+    const juce::File& getAudioFile() const { return audioFile; }
     double getFadeOutSeconds() const { return fadeOutSeconds; }
 
 private:
     void applyGainToBuffer(juce::AudioBuffer<float>& buffer);
     void beginGainRamp(float newTargetGain, double fadeSeconds, bool stopWhenSilent);
+    void updateTargetGainLocked(double rampSeconds);
 
     juce::String cueId;
     juce::String cueName;
+    juce::File audioFile;
     double fadeInSeconds;
     double fadeOutSeconds;
     bool loopEnabled;
+    double cueGainDecibels;
+    double autoGainDecibels;
     float targetGain;
 
     std::unique_ptr<juce::AudioFormatReaderSource> readerSource;
     juce::AudioTransportSource transportSource;
 
+    mutable juce::SpinLock gainLock;
     juce::LinearSmoothedValue<float> gainSmoother;
     double currentSampleRate = 44100.0;
     bool isFadingOutToStop = false;

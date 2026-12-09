@@ -36,6 +36,8 @@ target_sources(CueStage PRIVATE
     Source/CueList.cpp
     Source/AudioEngine.h
     Source/AudioEngine.cpp
+    Source/LoudnessAnalyzer.h
+    Source/LoudnessAnalyzer.cpp
     Source/CuePlaybackVoice.h
     Source/CuePlaybackVoice.cpp
     Source/AudioFileDrop.h
