@@ -222,6 +222,14 @@ juce::String CueListComponent::getTotalDurationText() const
     return totalDurationText;
 }
 
+juce::String CueListComponent::getCueDurationText(int rowIndex) const
+{
+    if (!juce::isPositiveAndBelow(rowIndex, rowDurationSeconds.size()))
+        return utf8Text("不明");
+
+    return formatDuration(rowDurationSeconds[rowIndex]);
+}
+
 int CueListComponent::getNumRows()
 {
     return cueList.getNumCues();

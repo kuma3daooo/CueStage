@@ -17,5 +17,6 @@ namespace AppSettingsDialog
                                                 juce::Slider& fadeOutSlider,
                                                 juce::TextButton& applyFadeButton,
                                                 juce::TextButton& interruptSettingsButton,
-                                                juce::TextButton& keyMappingsButton);
+                                                juce::TextButton& keyMappingsButton,
+                                                juce::TextButton& networkSyncSettingsButton);
 }

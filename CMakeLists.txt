@@ -59,6 +59,16 @@ target_sources(CueStage PRIVATE
     Source/ProjectFile.cpp
     Source/InterruptSettingsDialog.h
     Source/InterruptSettingsDialog.cpp
+    Source/NetworkProtocol.h
+    Source/NetworkProtocol.cpp
+    Source/QrCodeGenerator.h
+    Source/QrCodeGenerator.cpp
+    Source/RemoteWebUi.h
+    Source/RemoteWebUi.cpp
+    Source/NetworkSyncManager.h
+    Source/NetworkSyncManager.cpp
+    Source/NetworkSyncDialog.h
+    Source/NetworkSyncDialog.cpp
 )
 
 if(WIN32)
@@ -179,5 +189,6 @@ if(WIN32)
         ole32
         propsys
         shell32
+        iphlpapi
     )
 endif()
