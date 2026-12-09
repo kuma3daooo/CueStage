@@ -36,6 +36,7 @@ MainComponent::MainComponent()
     addAndMakeVisible(openButton);
     addAndMakeVisible(saveButton);
     addAndMakeVisible(settingsButton);
+    addAndMakeVisible(networkSyncButton);
     addAndMakeVisible(randomToggle);
     addAndMakeVisible(autoVolumeToggle);
     addAndMakeVisible(fadeInButton);
@@ -124,6 +125,8 @@ MainComponent::MainComponent()
     openButton.onClick = [this] { openProject(); };
     saveButton.onClick = [this] { saveProject(); };
     settingsButton.onClick = [this] { showAppSettings(); };
+    networkSyncButton.onClick = [this] { showNetworkSyncDialog(); };
+    settingsNetworkSyncButton.onClick = [this] { showNetworkSyncDialog(); };
     audioSettingsButton.onClick = [this] { AudioSettingsDialog::show(audioEngine.getDeviceManager()); };
     keyMappingsButton.onClick = [this] { showKeyMappingsEditor(); };
     randomToggle.onClick = [this] { applyRandomPlaybackEnabled(randomToggle.getToggleState()); };
@@ -155,6 +158,7 @@ MainComponent::MainComponent()
                           &previousSongButton, &nextSongButton,
                           &addCueButton, &addEmptyCueButton, &removeCueButton,
                           &openButton, &saveButton, &settingsButton,
+                          &networkSyncButton, &settingsNetworkSyncButton,
                           &interruptButton, &interruptSettingsButton,
                           &fadeInButton, &fadeOutButton, &applyFadeButton,
                           &audioSettingsButton, &keyMappingsButton,
@@ -190,6 +194,23 @@ MainComponent::MainComponent()
     refreshOutputPairSelector();
     refreshNowPlayingLabel();
     refreshTotalDurationLabel();
+
+    networkSyncManager.onRemoteCommand = [this](const NetworkSyncManager::RemoteCommand& cmd)
+    {
+        handleRemoteCommand(cmd);
+    };
+    networkSyncManager.onFollowerSyncEvent = [this](const NetworkSyncManager::SyncEvent& ev)
+    {
+        handleFollowerSyncEvent(ev);
+    };
+    networkSyncManager.onStatusChanged = [this]
+    {
+        handleNetworkSyncStatusChanged();
+    };
+    networkSyncManager.loadSettings();
+    refreshNetworkSyncButton();
+    publishNetworkSnapshot();
+
     startTimerHz(4);
 
     setWantsKeyboardFocus(true);
@@ -199,6 +220,8 @@ MainComponent::MainComponent()
 MainComponent::~MainComponent()
 {
     stopTimer();
+    networkSyncManager.stop();
+    networkSyncWindow.reset();
     audioEngine.getDeviceManager().removeChangeListener(this);
     loudnessCache.removeChangeListener(this);
     cueList.removeChangeListener(this);
@@ -326,6 +349,7 @@ void MainComponent::resized()
     saveButton.setBounds(toolbar.removeFromLeft(72));
     toolbar.removeFromLeft(8);
     settingsButton.setBounds(toolbar.removeFromLeft(72));
+    networkSyncButton.setBounds(toolbar.removeFromRight(136));
 
     area.removeFromTop(4);
 
@@ -396,7 +420,8 @@ void MainComponent::getAllCommands(juce::Array<juce::CommandID>& commands)
                         commandShowInterruptSettings,
                         commandPlayPreviousSong,
                         commandPlayNextSong,
-                        commandToggleAutoVolume });
+                        commandToggleAutoVolume,
+                        commandShowNetworkSync });
 }
 
 void MainComponent::getCommandInfo(juce::CommandID commandID, juce::ApplicationCommandInfo& result)
@@ -541,6 +566,12 @@ void MainComponent::getCommandInfo(juce::CommandID commandID, juce::ApplicationC
                            playbackCategory, 0);
             break;
 
+        case commandShowNetworkSync:
+            result.setInfo(utf8Text("リモート操作 / ネットワーク同期を開く"),
+                           utf8Text("スマホからの操作や複数PC間同期の設定画面を開きます"),
+                           settingsCategory, 0);
+            break;
+
         default:
             break;
     }
@@ -572,6 +603,9 @@ bool MainComponent::perform(const InvocationInfo& info)
         case commandPlayNextSong:         playAdjacentSong(1);   return true;
         case commandToggleAutoVolume:
             applyAutoVolumeEnabled(!audioEngine.isAutoVolumeEnabled());
+            return true;
+        case commandShowNetworkSync:
+            showNetworkSyncDialog();
             return true;
         default:                       break;
     }
@@ -687,6 +721,12 @@ void MainComponent::handleMasterVolumeSliderChanged()
 
     refreshMasterVolumeControls();
     audioEngine.saveMasterVolumeSettings();
+
+    NetworkSyncManager::SyncEvent ev;
+    ev.action = "set_master_volume";
+    ev.doubleValue = audioEngine.getMasterVolumePercent();
+    broadcastHostSyncEvent(ev);
+    publishNetworkSnapshot();
 }
 
 void MainComponent::toggleMasterMute()
@@ -694,6 +734,12 @@ void MainComponent::toggleMasterMute()
     audioEngine.setMasterMuted(masterMuteButton.getToggleState());
     refreshMasterVolumeControls();
     audioEngine.saveMasterVolumeSettings();
+
+    NetworkSyncManager::SyncEvent ev;
+    ev.action = "set_master_mute";
+    ev.boolValue = audioEngine.isMasterMuted();
+    broadcastHostSyncEvent(ev);
+    publishNetworkSnapshot();
 }
 
 void MainComponent::refreshAutoVolumeControls()
@@ -713,6 +759,12 @@ void MainComponent::applyAutoVolumeEnabled(bool shouldEnable)
     cueListComponent.refreshLoudnessDisplay();
     cueEditorPanel.refreshLoudnessInfo();
     refreshTotalDurationLabel();
+
+    NetworkSyncManager::SyncEvent ev;
+    ev.action = "set_auto_volume";
+    ev.boolValue = shouldEnable;
+    broadcastHostSyncEvent(ev);
+    publishNetworkSnapshot();
 }
 
 void MainComponent::handleAutoVolumeTargetChanged()
@@ -869,6 +921,15 @@ bool MainComponent::startCuePlayback(const Cue& cue, double startPositionSeconds
         }
 
         refreshNowPlayingLabel();
+
+        NetworkSyncManager::SyncEvent ev;
+        ev.action = "play_cue";
+        ev.cueId = cue.id;
+        ev.cueNumber = cue.cueNumber;
+        ev.cueName = cue.name;
+        ev.startPositionSeconds = startPositionSeconds;
+        ev.fadeSeconds = fadeInOverrideSeconds;
+        broadcastHostSyncEvent(ev);
         return true;
     }
 
@@ -1046,6 +1107,11 @@ void MainComponent::applyRandomPlaybackEnabled(bool shouldEnable)
     }
 
     refreshNowPlayingLabel();
+
+    NetworkSyncManager::SyncEvent ev;
+    ev.action = "set_random";
+    ev.boolValue = shouldEnable;
+    broadcastHostSyncEvent(ev);
 }
 
 void MainComponent::stopSelectedCue()
@@ -1053,6 +1119,11 @@ void MainComponent::stopSelectedCue()
     if (interruptSession.active)
     {
         audioEngine.stopCue(interruptSession.playbackCueId, true);
+        NetworkSyncManager::SyncEvent ev;
+        ev.action = "stop_cue";
+        ev.cueId = interruptSession.playbackCueId;
+        broadcastHostSyncEvent(ev);
+        publishNetworkSnapshot();
         return;
     }
 
@@ -1061,7 +1132,16 @@ void MainComponent::stopSelectedCue()
     if (!juce::isPositiveAndBelow(selectedIndex, cueList.getNumCues()))
         return;
 
-    audioEngine.stopCue(cueList.getCue(selectedIndex).id, true);
+    const auto& cue = cueList.getCue(selectedIndex);
+    audioEngine.stopCue(cue.id, true);
+
+    NetworkSyncManager::SyncEvent ev;
+    ev.action = "stop_cue";
+    ev.cueId = cue.id;
+    ev.cueNumber = cue.cueNumber;
+    ev.cueName = cue.name;
+    broadcastHostSyncEvent(ev);
+    publishNetworkSnapshot();
 }
 
 void MainComponent::fadeInSelectedCue()
@@ -1076,6 +1156,13 @@ void MainComponent::fadeInSelectedCue()
         if (audioEngine.isCuePlaying(cue.id))
         {
             audioEngine.fadeInPlayingCue(cue.id, fadeSeconds);
+            NetworkSyncManager::SyncEvent ev;
+            ev.action = "fade_in_cue";
+            ev.cueId = cue.id;
+            ev.cueNumber = cue.cueNumber;
+            ev.cueName = cue.name;
+            ev.fadeSeconds = fadeSeconds;
+            broadcastHostSyncEvent(ev);
             return;
         }
     }
@@ -1122,7 +1209,16 @@ void MainComponent::fadeOutSelectedCue()
         return;
     }
 
-    audioEngine.fadeOutPlayingCue(cue.id, toolbarFadeOutSlider.getValue());
+    const auto fadeSeconds = toolbarFadeOutSlider.getValue();
+    audioEngine.fadeOutPlayingCue(cue.id, fadeSeconds);
+
+    NetworkSyncManager::SyncEvent ev;
+    ev.action = "fade_out_cue";
+    ev.cueId = cue.id;
+    ev.cueNumber = cue.cueNumber;
+    ev.cueName = cue.name;
+    ev.fadeSeconds = fadeSeconds;
+    broadcastHostSyncEvent(ev);
 
     if (!audioEngine.isCuePlaying(cue.id))
         refreshNowPlayingLabel();
@@ -1168,6 +1264,11 @@ void MainComponent::stopAllCues()
 
     audioEngine.stopAll(true);
     refreshInterruptStatus();
+
+    NetworkSyncManager::SyncEvent ev;
+    ev.action = "stop_all";
+    broadcastHostSyncEvent(ev);
+    publishNetworkSnapshot();
 }
 
 bool MainComponent::tryBuildInterruptCue(Cue& interruptCue, juce::String& failureMessage) const
@@ -1263,6 +1364,11 @@ void MainComponent::playForcedInterrupt()
     if (!tryBuildInterruptCue(interruptCue, failureMessage))
     {
         juce::Logger::writeToLog(utf8Text("MainComponent::playForcedInterrupt: ") + failureMessage);
+        if (isHandlingRemoteCommand)
+        {
+            networkSyncManager.sendErrorToClient(activeRemoteCommandClientId, failureMessage);
+            return;
+        }
         juce::AlertWindow::showMessageBoxAsync(
             juce::AlertWindow::WarningIcon,
             utf8Text("強制割り込み"),
@@ -1282,6 +1388,11 @@ void MainComponent::playForcedInterrupt()
                 + interruptCue.id
                 + ", cueName=" + interruptCue.name
                 + ", filePath=" + interruptCue.audioFile.getFullPathName());
+            if (isHandlingRemoteCommand)
+            {
+                networkSyncManager.sendErrorToClient(activeRemoteCommandClientId, message);
+                return;
+            }
             juce::AlertWindow::showMessageBoxAsync(
                 juce::AlertWindow::WarningIcon,
                 utf8Text("強制割り込み"),
@@ -1299,7 +1410,13 @@ void MainComponent::playForcedInterrupt()
 
     audioEngine.stopAll(true);
 
-    if (!startCuePlayback(interruptCue, 0.0, true, false))
+    bool startedInterrupt = false;
+    {
+        const juce::ScopedValueSetter<bool> suppressGuard(suppressSyncBroadcast, true);
+        startedInterrupt = startCuePlayback(interruptCue, 0.0, !isHandlingRemoteCommand, false);
+    }
+
+    if (!startedInterrupt)
     {
         auto snapshots = interruptSession.snapshots;
         interruptSession = {};
@@ -1308,7 +1425,11 @@ void MainComponent::playForcedInterrupt()
         return;
     }
 
+    NetworkSyncManager::SyncEvent ev;
+    ev.action = "interrupt";
+    broadcastHostSyncEvent(ev);
     refreshInterruptStatus();
+    publishNetworkSnapshot();
 }
 
 void MainComponent::showInterruptSettings()
@@ -1320,6 +1441,7 @@ void MainComponent::refreshFadeButtonTexts()
 {
     fadeInButton.setButtonText(utf8Text("フェードイン ") + juce::String(toolbarFadeInSlider.getValue(), 1) + "s");
     fadeOutButton.setButtonText(utf8Text("フェードアウト ") + juce::String(toolbarFadeOutSlider.getValue(), 1) + "s");
+    publishNetworkSnapshot();
 }
 
 void MainComponent::showAppSettings()
@@ -1339,7 +1461,8 @@ void MainComponent::showAppSettings()
             toolbarFadeOutSlider,
             applyFadeButton,
             interruptSettingsButton,
-            keyMappingsButton);
+            keyMappingsButton,
+            settingsNetworkSyncButton);
         settingsWindow->centreAroundComponent(this, settingsWindow->getWidth(), settingsWindow->getHeight());
     }
 
@@ -1513,6 +1636,10 @@ void MainComponent::stopForTrackChange()
     }
 
     audioEngine.stopAll(true);
+
+    NetworkSyncManager::SyncEvent ev;
+    ev.action = "stop_all";
+    broadcastHostSyncEvent(ev);
 }
 
 int MainComponent::findCueIndexById(const juce::String& cueId) const
@@ -1625,12 +1752,14 @@ void MainComponent::refreshNowPlayingLabel()
     previousSongButton.setEnabled(canPlayAdjacentSong(-1));
     nextSongButton.setEnabled(canPlayAdjacentSong(1));
     refreshPlaybackTime();
+    publishNetworkSnapshot();
     repaint();
 }
 
 void MainComponent::timerCallback()
 {
     refreshPlaybackTime();
+    publishNetworkPlaybackTick();
 }
 
 juce::String MainComponent::formatPlaybackClock(double positionSeconds, double lengthSeconds) const
@@ -1783,6 +1912,11 @@ void MainComponent::handleCueFinished(const juce::String& cueId, bool stoppedMan
     }
 
     if (stoppedManually || interruptSession.active)
+        return;
+
+    // 親 PC と接続中のフォロワー PC では、自動継続も親 PC からの同期イベントで一括制御する
+    if (networkSyncManager.getMode() == NetworkSyncManager::Mode::follower
+        && networkSyncManager.isFollowerConnected())
         return;
 
     int finishedIndex = -1;
@@ -1939,4 +2073,359 @@ void MainComponent::openProject()
                 utf8Text("プロジェクトファイルの読み込みに失敗しました。\nfilePath=") + file.getFullPathName());
         }
     });
+}
+
+
+//==============================================================================
+// リモート操作 / 複数 PC ネットワーク同期
+
+void MainComponent::showNetworkSyncDialog()
+{
+    if (networkSyncWindow == nullptr)
+    {
+        networkSyncWindow = std::make_unique<NetworkSyncDialog>(networkSyncManager);
+        networkSyncWindow->centreAroundComponent(this, networkSyncWindow->getWidth(), networkSyncWindow->getHeight());
+    }
+
+    networkSyncWindow->refreshStatus();
+    networkSyncWindow->setVisible(true);
+    networkSyncWindow->toFront(true);
+}
+
+void MainComponent::refreshNetworkSyncButton()
+{
+    auto status = networkSyncManager.getStatusSnapshot();
+    networkSyncButton.setButtonText(status.summaryText);
+
+    if (status.mode == NetworkSyncManager::Mode::host && status.running)
+        networkSyncButton.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff1b5e37));
+    else if (status.mode == NetworkSyncManager::Mode::follower && status.followerConnected)
+        networkSyncButton.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff1d4e89));
+    else if (status.mode != NetworkSyncManager::Mode::off)
+        networkSyncButton.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff6b4b12));
+    else
+        networkSyncButton.removeColour(juce::TextButton::buttonColourId);
+}
+
+void MainComponent::handleNetworkSyncStatusChanged()
+{
+    refreshNetworkSyncButton();
+    if (networkSyncWindow != nullptr)
+        networkSyncWindow->refreshStatus();
+
+    publishNetworkSnapshot();
+}
+
+juce::var MainComponent::buildNetworkStateSnapshot() const
+{
+    auto* root = new juce::DynamicObject();
+    root->setProperty("type", "snapshot");
+
+    juce::Array<juce::var> cuesArray;
+    for (int index = 0; index < cueList.getNumCues(); ++index)
+    {
+        const auto& cue = cueList.getCue(index);
+        auto* cueObj = new juce::DynamicObject();
+        cueObj->setProperty("id", cue.id);
+        cueObj->setProperty("cueNumber", cue.cueNumber);
+        cueObj->setProperty("name", cue.name);
+        cueObj->setProperty("colorHex", "#" + cue.colorLabel.toDisplayString(false));
+        cueObj->setProperty("durationText", cueListComponent.getCueDurationText(index));
+        cueObj->setProperty("autoAdvance", cue.autoAdvanceEnabled);
+        cueObj->setProperty("loop", cue.loopEnabled);
+        cueObj->setProperty("isWait", cue.audioFile == juce::File());
+        cuesArray.add(juce::var(cueObj));
+    }
+    root->setProperty("cues", cuesArray);
+
+    juce::String selectedCueId;
+    auto selectedIndex = cueList.getSelectedIndex();
+    if (juce::isPositiveAndBelow(selectedIndex, cueList.getNumCues()))
+        selectedCueId = cueList.getCue(selectedIndex).id;
+    root->setProperty("selectedCueId", selectedCueId);
+
+    juce::Array<juce::var> playingArray;
+    for (const auto& progress : audioEngine.getPlaybackProgress())
+    {
+        auto* pObj = new juce::DynamicObject();
+        pObj->setProperty("cueId", progress.cueId);
+        pObj->setProperty("positionSeconds", progress.positionSeconds);
+        pObj->setProperty("lengthSeconds", progress.lengthSeconds);
+        pObj->setProperty("isWait", progress.isWait);
+        playingArray.add(juce::var(pObj));
+    }
+    root->setProperty("playing", playingArray);
+
+    root->setProperty("nowPlayingText", nowPlayingLabel.getText());
+    root->setProperty("playbackTimeText", playbackTimeText);
+    root->setProperty("canPlayPrev", canPlayAdjacentSong(-1));
+    root->setProperty("canPlayNext", canPlayAdjacentSong(1));
+    root->setProperty("randomEnabled", cueList.isRandomPlaybackEnabled());
+    root->setProperty("autoVolumeEnabled", audioEngine.isAutoVolumeEnabled());
+    root->setProperty("masterVolumePercent", audioEngine.getMasterVolumePercent());
+    root->setProperty("masterMuted", audioEngine.isMasterMuted());
+    root->setProperty("fadeInSeconds", toolbarFadeInSlider.getValue());
+    root->setProperty("fadeOutSeconds", toolbarFadeOutSlider.getValue());
+    root->setProperty("connectedClients", networkSyncManager.getTotalConnectedClients());
+
+    auto* interruptObj = new juce::DynamicObject();
+    interruptObj->setProperty("active", interruptSession.active);
+    interruptObj->setProperty("statusText", interruptStatusLabel.getText());
+    root->setProperty("interrupt", juce::var(interruptObj));
+
+    return juce::var(root);
+}
+
+juce::var MainComponent::buildNetworkPlaybackTick() const
+{
+    auto* root = new juce::DynamicObject();
+    root->setProperty("type", "playback_tick");
+    root->setProperty("playbackTimeText", playbackTimeText);
+
+    juce::Array<juce::var> playingArray;
+    for (const auto& progress : audioEngine.getPlaybackProgress())
+    {
+        auto* pObj = new juce::DynamicObject();
+        pObj->setProperty("cueId", progress.cueId);
+        pObj->setProperty("positionSeconds", progress.positionSeconds);
+        pObj->setProperty("lengthSeconds", progress.lengthSeconds);
+        playingArray.add(juce::var(pObj));
+    }
+    root->setProperty("playing", playingArray);
+    return juce::var(root);
+}
+
+void MainComponent::publishNetworkSnapshot()
+{
+    networkSyncManager.publishStateSnapshot(buildNetworkStateSnapshot());
+}
+
+void MainComponent::publishNetworkPlaybackTick()
+{
+    if (!networkSyncManager.isHostRunning() || networkSyncManager.getTotalConnectedClients() <= 0)
+        return;
+
+    if (playbackTimeText.isEmpty())
+        return;
+
+    networkSyncManager.publishPlaybackTick(buildNetworkPlaybackTick());
+}
+
+void MainComponent::handleRemoteCommand(const NetworkSyncManager::RemoteCommand& command)
+{
+    const juce::ScopedValueSetter<bool> handlingGuard(isHandlingRemoteCommand, true);
+    const juce::ScopedValueSetter<juce::String> clientGuard(activeRemoteCommandClientId, command.clientId);
+
+    if (command.action == "go")
+    {
+        goCue();
+    }
+    else if (command.action == "play")
+    {
+        playSelectedCue();
+    }
+    else if (command.action == "play_cue")
+    {
+        auto index = findCueIndexById(command.cueId);
+        if (index >= 0)
+            playCueAtIndex(index);
+        else
+            networkSyncManager.sendErrorToClient(command.clientId, utf8Text("指定されたキューが見つかりません。"));
+    }
+    else if (command.action == "stop")
+    {
+        stopSelectedCue();
+    }
+    else if (command.action == "stop_all")
+    {
+        stopAllCues();
+    }
+    else if (command.action == "fade_in")
+    {
+        fadeInSelectedCue();
+    }
+    else if (command.action == "fade_out")
+    {
+        fadeOutSelectedCue();
+    }
+    else if (command.action == "prev_song")
+    {
+        playAdjacentSong(-1);
+    }
+    else if (command.action == "next_song")
+    {
+        playAdjacentSong(1);
+    }
+    else if (command.action == "interrupt")
+    {
+        playForcedInterrupt();
+    }
+    else if (command.action == "select_cue")
+    {
+        auto index = findCueIndexById(command.cueId);
+        if (juce::isPositiveAndBelow(index, cueList.getNumCues()))
+        {
+            cueList.setSelectedIndex(index);
+            cueList.sendChangeMessage();
+
+            NetworkSyncManager::SyncEvent ev;
+            ev.action = "select_cue";
+            ev.cueId = cueList.getCue(index).id;
+            ev.cueNumber = cueList.getCue(index).cueNumber;
+            ev.cueName = cueList.getCue(index).name;
+            broadcastHostSyncEvent(ev);
+        }
+    }
+    else if (command.action == "set_random")
+    {
+        applyRandomPlaybackEnabled(command.boolValue);
+    }
+    else if (command.action == "set_auto_volume")
+    {
+        applyAutoVolumeEnabled(command.boolValue);
+    }
+    else if (command.action == "set_master_volume")
+    {
+        masterVolumeSlider.setValue(juce::jlimit(0.0, 100.0, command.doubleValue), juce::dontSendNotification);
+        handleMasterVolumeSliderChanged();
+    }
+    else if (command.action == "set_master_mute")
+    {
+        masterMuteButton.setToggleState(command.boolValue, juce::dontSendNotification);
+        toggleMasterMute();
+    }
+}
+
+int MainComponent::findCueIndexForSyncEvent(const NetworkSyncManager::SyncEvent& event) const
+{
+    if (event.cueId.isNotEmpty())
+    {
+        auto exactIndex = findCueIndexById(event.cueId);
+        if (exactIndex >= 0)
+            return exactIndex;
+    }
+
+    if (event.cueNumber.isNotEmpty() && event.cueName.isNotEmpty())
+    {
+        for (int index = 0; index < cueList.getNumCues(); ++index)
+        {
+            const auto& cue = cueList.getCue(index);
+            if (cue.cueNumber == event.cueNumber && cue.name == event.cueName)
+                return index;
+        }
+    }
+
+    if (event.cueName.isNotEmpty())
+    {
+        for (int index = 0; index < cueList.getNumCues(); ++index)
+            if (cueList.getCue(index).name == event.cueName)
+                return index;
+    }
+
+    return -1;
+}
+
+void MainComponent::handleFollowerSyncEvent(const NetworkSyncManager::SyncEvent& event)
+{
+    if (event.localDelayMs > 5)
+    {
+        juce::Component::SafePointer<MainComponent> safeThis(this);
+        juce::Timer::callAfterDelay(static_cast<int>(event.localDelayMs), [safeThis, event]
+        {
+            if (safeThis != nullptr)
+                safeThis->executeFollowerSyncEventNow(event);
+        });
+        return;
+    }
+
+    executeFollowerSyncEventNow(event);
+}
+
+void MainComponent::executeFollowerSyncEventNow(const NetworkSyncManager::SyncEvent& event)
+{
+    const juce::ScopedValueSetter<bool> suppressGuard(suppressSyncBroadcast, true);
+
+    if (event.action == "play_cue")
+    {
+        auto index = findCueIndexForSyncEvent(event);
+        if (juce::isPositiveAndBelow(index, cueList.getNumCues()))
+            startCuePlayback(cueList.getCue(index), event.startPositionSeconds, false, true, event.fadeSeconds);
+    }
+    else if (event.action == "stop_cue")
+    {
+        auto index = findCueIndexForSyncEvent(event);
+        if (juce::isPositiveAndBelow(index, cueList.getNumCues()))
+            audioEngine.stopCue(cueList.getCue(index).id, true);
+        else if (event.cueId.isNotEmpty())
+            audioEngine.stopCue(event.cueId, true);
+    }
+    else if (event.action == "stop_all")
+    {
+        stopAllCues();
+    }
+    else if (event.action == "fade_in_cue")
+    {
+        auto index = findCueIndexForSyncEvent(event);
+        if (juce::isPositiveAndBelow(index, cueList.getNumCues()))
+            audioEngine.fadeInPlayingCue(cueList.getCue(index).id, event.fadeSeconds);
+    }
+    else if (event.action == "fade_out_cue")
+    {
+        auto index = findCueIndexForSyncEvent(event);
+        if (juce::isPositiveAndBelow(index, cueList.getNumCues()))
+        {
+            const auto& cue = cueList.getCue(index);
+            audioEngine.fadeOutPlayingCue(cue.id, event.fadeSeconds);
+            if (!audioEngine.isCuePlaying(cue.id))
+                refreshNowPlayingLabel();
+        }
+    }
+    else if (event.action == "select_cue")
+    {
+        auto index = findCueIndexForSyncEvent(event);
+        if (juce::isPositiveAndBelow(index, cueList.getNumCues()))
+        {
+            cueList.setSelectedIndex(index);
+            cueList.sendChangeMessage();
+        }
+    }
+    else if (event.action == "interrupt")
+    {
+        playForcedInterrupt();
+    }
+    else if (event.action == "set_random")
+    {
+        applyRandomPlaybackEnabled(event.boolValue);
+    }
+    else if (event.action == "set_auto_volume")
+    {
+        applyAutoVolumeEnabled(event.boolValue);
+    }
+    else if (event.action == "set_master_volume")
+    {
+        if (networkSyncManager.getSettings().followerSyncMasterVolume)
+        {
+            masterVolumeSlider.setValue(juce::jlimit(0.0, 100.0, event.doubleValue), juce::dontSendNotification);
+            handleMasterVolumeSliderChanged();
+        }
+    }
+    else if (event.action == "set_master_mute")
+    {
+        if (networkSyncManager.getSettings().followerSyncMasterVolume)
+        {
+            masterMuteButton.setToggleState(event.boolValue, juce::dontSendNotification);
+            toggleMasterMute();
+        }
+    }
+}
+
+void MainComponent::broadcastHostSyncEvent(const NetworkSyncManager::SyncEvent& event)
+{
+    if (suppressSyncBroadcast)
+        return;
+
+    if (networkSyncManager.getMode() != NetworkSyncManager::Mode::host)
+        return;
+
+    networkSyncManager.broadcastSyncEvent(event);
 }

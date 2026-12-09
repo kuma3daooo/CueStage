@@ -18,7 +18,8 @@ namespace AppSettingsDialog
                         juce::Slider& fadeOutSliderToUse,
                         juce::TextButton& applyFadeButtonToUse,
                         juce::TextButton& interruptSettingsButtonToUse,
-                        juce::TextButton& keyMappingsButtonToUse)
+                        juce::TextButton& keyMappingsButtonToUse,
+                        juce::TextButton& networkSyncSettingsButtonToUse)
             : outputPairLabel(outputPairLabelToUse),
               outputPairCombo(outputPairComboToUse),
               audioDeviceButton(audioDeviceButtonToUse),
@@ -31,7 +32,8 @@ namespace AppSettingsDialog
               fadeOutSlider(fadeOutSliderToUse),
               applyFadeButton(applyFadeButtonToUse),
               interruptSettingsButton(interruptSettingsButtonToUse),
-              keyMappingsButton(keyMappingsButtonToUse)
+              keyMappingsButton(keyMappingsButtonToUse),
+              networkSyncSettingsButton(networkSyncSettingsButtonToUse)
         {
             configureHeading(outputHeading, utf8Text("出力"));
             configureHeading(autoVolumeHeading, utf8Text("自動音量揃え"));
@@ -55,6 +57,7 @@ namespace AppSettingsDialog
             addAndMakeVisible(otherHeading);
             addAndMakeVisible(interruptSettingsButton);
             addAndMakeVisible(keyMappingsButton);
+            addAndMakeVisible(networkSyncSettingsButton);
 
             setSize(580, 680);
         }
@@ -124,6 +127,8 @@ namespace AppSettingsDialog
             interruptSettingsButton.setBounds(otherRow.removeFromLeft(140));
             otherRow.removeFromLeft(8);
             keyMappingsButton.setBounds(otherRow.removeFromLeft(140));
+            otherRow.removeFromLeft(8);
+            networkSyncSettingsButton.setBounds(otherRow.removeFromLeft(150));
         }
 
     private:
@@ -148,6 +153,7 @@ namespace AppSettingsDialog
         juce::TextButton& applyFadeButton;
         juce::TextButton& interruptSettingsButton;
         juce::TextButton& keyMappingsButton;
+        juce::TextButton& networkSyncSettingsButton;
 
         juce::Label outputHeading;
         juce::Label autoVolumeHeading;
@@ -187,7 +193,8 @@ namespace AppSettingsDialog
                                                 juce::Slider& fadeOutSlider,
                                                 juce::TextButton& applyFadeButton,
                                                 juce::TextButton& interruptSettingsButton,
-                                                juce::TextButton& keyMappingsButton)
+                                                juce::TextButton& keyMappingsButton,
+                                                juce::TextButton& networkSyncSettingsButton)
     {
         auto content = std::make_unique<SettingsContent>(
             outputPairLabel,
@@ -202,7 +209,8 @@ namespace AppSettingsDialog
             fadeOutSlider,
             applyFadeButton,
             interruptSettingsButton,
-            keyMappingsButton);
+            keyMappingsButton,
+            networkSyncSettingsButton);
 
         auto window = std::make_unique<SettingsWindow>();
         window->setContentOwned(content.release(), true);

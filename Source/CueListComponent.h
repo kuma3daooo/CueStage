@@ -25,6 +25,7 @@ public:
     void refreshLoudnessDisplay();
     void ensureSelectedRowHighlighted();
     juce::String getTotalDurationText() const;
+    juce::String getCueDurationText(int rowIndex) const;
     static juce::String formatDuration(double durationSeconds);
 
     int getNumRows() override;

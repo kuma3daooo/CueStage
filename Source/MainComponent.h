@@ -7,6 +7,8 @@
 #include "LoudnessAnalyzer.h"
 #include "CueListComponent.h"
 #include "CueEditorPanel.h"
+#include "NetworkSyncManager.h"
+#include "NetworkSyncDialog.h"
 #include "Utf8Text.h"
 
 // アプリケーションのメイン画面。
@@ -60,7 +62,8 @@ private:
         commandShowInterruptSettings,
         commandPlayPreviousSong,
         commandPlayNextSong,
-        commandToggleAutoVolume
+        commandToggleAutoVolume,
+        commandShowNetworkSync
     };
 
     struct InterruptSession
@@ -142,6 +145,19 @@ private:
     void scheduleLoudnessAnalysisForAllCues();
     void refreshTotalDurationLabel();
 
+    void showNetworkSyncDialog();
+    void refreshNetworkSyncButton();
+    void handleNetworkSyncStatusChanged();
+    void publishNetworkSnapshot();
+    void publishNetworkPlaybackTick();
+    juce::var buildNetworkStateSnapshot() const;
+    juce::var buildNetworkPlaybackTick() const;
+    void handleRemoteCommand(const NetworkSyncManager::RemoteCommand& command);
+    void handleFollowerSyncEvent(const NetworkSyncManager::SyncEvent& event);
+    void executeFollowerSyncEventNow(const NetworkSyncManager::SyncEvent& event);
+    int findCueIndexForSyncEvent(const NetworkSyncManager::SyncEvent& event) const;
+    void broadcastHostSyncEvent(const NetworkSyncManager::SyncEvent& event);
+
     juce::AudioFormatManager formatManager;
     CueList cueList;
     AudioEngine audioEngine;
@@ -164,6 +180,8 @@ private:
     juce::TextButton openButton { utf8Text("開く") };
     juce::TextButton saveButton { utf8Text("保存") };
     juce::TextButton settingsButton { utf8Text("設定") };
+    juce::TextButton networkSyncButton { utf8Text("リモート: OFF") };
+    juce::TextButton settingsNetworkSyncButton { utf8Text("リモート/同期") };
     juce::TextButton audioSettingsButton { utf8Text("オーディオデバイス") };
     juce::TextButton keyMappingsButton { utf8Text("ショートカット") };
     juce::ToggleButton randomToggle { utf8Text("ランダム") };
@@ -203,7 +221,12 @@ private:
     int randomHistoryPosition = -1;
     bool suppressRandomHistory = false;
     bool updatingOutputPairSelector = false;
+    bool suppressSyncBroadcast = false;
+    bool isHandlingRemoteCommand = false;
+    juce::String activeRemoteCommandClientId;
     std::unique_ptr<juce::DialogWindow> settingsWindow;
+    std::unique_ptr<NetworkSyncDialog> networkSyncWindow;
+    NetworkSyncManager networkSyncManager;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MainComponent)
 };
