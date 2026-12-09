@@ -23,6 +23,7 @@ public:
 
     void resized() override;
     void refreshLoudnessDisplay();
+    void ensureSelectedRowHighlighted();
     juce::String getTotalDurationText() const;
     static juce::String formatDuration(double durationSeconds);
 

@@ -147,6 +147,18 @@ void CueListComponent::refreshLoudnessDisplay()
     table.repaint();
 }
 
+void CueListComponent::ensureSelectedRowHighlighted()
+{
+    auto selectedIndex = cueList.getSelectedIndex();
+    if (juce::isPositiveAndBelow(selectedIndex, cueList.getNumCues())
+        && !table.isRowSelected(selectedIndex))
+    {
+        table.selectRow(selectedIndex, false, true);
+    }
+
+    table.repaint();
+}
+
 void CueListComponent::paintOverChildren(juce::Graphics& g)
 {
     if (!fileDragActive)

@@ -110,16 +110,17 @@ private:
     void resumeSavedPlayback(const juce::Array<AudioEngine::PlaybackSnapshot>& snapshots);
     void refreshInterruptStatus();
     void prunePlayedCueIds();
-    int pickRandomUnplayedCueIndex();
-    bool playRandomCue(bool moveSelectionToChosenCue);
+    int pickRandomUnplayedCueIndex(int excludedIndex, const juce::Array<int>& attemptedIndexes);
+    bool playRandomCue(bool excludeSelectedCue, double fadeInOverrideSeconds = -1.0);
 
     // キューの再生が終わったときに呼ばれる。stoppedManually は停止操作による終了。
     void handleCueFinished(const juce::String& cueId, bool stoppedManually);
 
     // 再生を開始し、失敗した場合はエラーダイアログを表示する。
     // countInRandomCycle が true でランダムが ON のとき、成功したキューをその周回の候補から外す。
+    // selectPlayingCue が true のとき、再生開始したキューを一覧上で自動選択する。
     bool startCuePlayback(const Cue& cue, double startPositionSeconds, bool notifyOnFailure, bool countInRandomCycle,
-                          double fadeInOverrideSeconds = -1.0);
+                          double fadeInOverrideSeconds = -1.0, bool selectPlayingCue = true);
 
     void saveProject();
     void saveProjectAs();

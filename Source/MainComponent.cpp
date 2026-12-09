@@ -417,7 +417,7 @@ void MainComponent::getCommandInfo(juce::CommandID commandID, juce::ApplicationC
 
         case commandPlaySelectedCue:
             result.setInfo(utf8Text("選択キューを再生"),
-                           utf8Text("選択中のキューを再生します(選択は移動しません)"),
+                           utf8Text("選択中のキューを再生します(ランダムON時は選択中以外の曲を再生します)"),
                            playbackCategory, 0);
             result.addDefaultKeypress(juce::KeyPress::returnKey, juce::ModifierKeys());
             break;
@@ -501,7 +501,7 @@ void MainComponent::getCommandInfo(juce::CommandID commandID, juce::ApplicationC
 
         case commandToggleRandomPlayback:
             result.setInfo(utf8Text("ランダム再生の切替"),
-                           utf8Text("Goと自動継続の行き先を、未再生のキューから無作為に選びます"),
+                           utf8Text("再生開始や自動継続の行き先を、選択中以外の未再生キューから無作為に選びます"),
                            playbackCategory, 0);
             result.addDefaultKeypress('r', juce::ModifierKeys());
             break;
@@ -830,7 +830,7 @@ void MainComponent::removeSelectedCue()
 }
 
 bool MainComponent::startCuePlayback(const Cue& cue, double startPositionSeconds, bool notifyOnFailure, bool countInRandomCycle,
-                                    double fadeInOverrideSeconds)
+                                    double fadeInOverrideSeconds, bool selectPlayingCue)
 {
     if (cue.audioFile != juce::File())
         loudnessCache.requestAnalysis(cue.audioFile);
@@ -850,6 +850,24 @@ bool MainComponent::startCuePlayback(const Cue& cue, double startPositionSeconds
 
         latestStartedCueId = cue.id;
         recordRandomHistory(cue.id);
+
+        if (selectPlayingCue)
+        {
+            auto cueIndex = findCueIndexById(cue.id);
+            if (juce::isPositiveAndBelow(cueIndex, cueList.getNumCues()))
+            {
+                if (cueList.getSelectedIndex() != cueIndex)
+                {
+                    cueList.setSelectedIndex(cueIndex);
+                    cueList.sendChangeMessage();
+                }
+                else
+                {
+                    cueListComponent.ensureSelectedRowHighlighted();
+                }
+            }
+        }
+
         refreshNowPlayingLabel();
         return true;
     }
@@ -889,7 +907,7 @@ void MainComponent::goCue()
     if (!juce::isPositiveAndBelow(selectedIndex, cueList.getNumCues()))
         return;
 
-    if (!startCuePlayback(cueList.getCue(selectedIndex), 0.0, true, false))
+    if (!startCuePlayback(cueList.getCue(selectedIndex), 0.0, true, false, -1.0, false))
         return;
 
     if (selectedIndex + 1 < cueList.getNumCues())
@@ -900,6 +918,12 @@ void MainComponent::goCue()
 
 void MainComponent::playSelectedCue()
 {
+    if (cueList.isRandomPlaybackEnabled())
+    {
+        playRandomCue(true);
+        return;
+    }
+
     playCueAtIndex(cueList.getSelectedIndex());
 }
 
@@ -908,70 +932,90 @@ bool MainComponent::playCueAtIndex(int index)
     if (!juce::isPositiveAndBelow(index, cueList.getNumCues()))
         return false;
 
-    if (!startCuePlayback(cueList.getCue(index), 0.0, true, true))
-        return false;
-
-    cueList.setSelectedIndex(index);
-    cueList.sendChangeMessage();
-    return true;
+    return startCuePlayback(cueList.getCue(index), 0.0, true, true);
 }
 
-int MainComponent::pickRandomUnplayedCueIndex()
+int MainComponent::pickRandomUnplayedCueIndex(int excludedIndex, const juce::Array<int>& attemptedIndexes)
 {
-    juce::Array<int> unplayedIndexes;
+    const auto numCues = cueList.getNumCues();
+    juce::Array<int> candidates;
 
-    for (int index = 0; index < cueList.getNumCues(); ++index)
+    for (int index = 0; index < numCues; ++index)
+    {
+        if (index == excludedIndex || attemptedIndexes.contains(index))
+            continue;
+
         if (!playedCueIdsThisCycle.contains(cueList.getCue(index).id))
-            unplayedIndexes.add(index);
+            candidates.add(index);
+    }
 
-    if (unplayedIndexes.isEmpty())
+    if (candidates.isEmpty())
     {
         playedCueIdsThisCycle.clear();
 
-        for (int index = 0; index < cueList.getNumCues(); ++index)
+        for (int index = 0; index < numCues; ++index)
         {
-            if (cueList.getNumCues() > 1 && cueList.getCue(index).id == lastRandomCueId)
+            if (index == excludedIndex || attemptedIndexes.contains(index))
                 continue;
 
-            unplayedIndexes.add(index);
+            if (cueList.getCue(index).id == lastRandomCueId)
+                continue;
+
+            candidates.add(index);
         }
     }
 
-    if (unplayedIndexes.isEmpty())
+    if (candidates.isEmpty())
+    {
+        for (int index = 0; index < numCues; ++index)
+        {
+            if (index == excludedIndex || attemptedIndexes.contains(index))
+                continue;
+
+            candidates.add(index);
+        }
+    }
+
+    if (candidates.isEmpty())
         return -1;
 
-    return unplayedIndexes[randomGenerator.nextInt(unplayedIndexes.size())];
+    return candidates[randomGenerator.nextInt(candidates.size())];
 }
 
-bool MainComponent::playRandomCue(bool moveSelectionToChosenCue)
+bool MainComponent::playRandomCue(bool excludeSelectedCue, double fadeInOverrideSeconds)
 {
-    auto attemptCount = juce::jmax(1, cueList.getNumCues());
+    const auto numCues = cueList.getNumCues();
+    if (numCues <= 0)
+        return false;
+
+    auto selectedIndex = cueList.getSelectedIndex();
+    auto excludedIndex = (excludeSelectedCue && numCues > 1 && juce::isPositiveAndBelow(selectedIndex, numCues))
+        ? selectedIndex
+        : -1;
+
+    auto attemptCount = excludedIndex >= 0 ? numCues - 1 : numCues;
+    juce::Array<int> attemptedIndexes;
 
     for (int attempt = 0; attempt < attemptCount; ++attempt)
     {
-        auto index = pickRandomUnplayedCueIndex();
+        auto index = pickRandomUnplayedCueIndex(excludedIndex, attemptedIndexes);
 
-        if (!juce::isPositiveAndBelow(index, cueList.getNumCues()))
+        if (!juce::isPositiveAndBelow(index, numCues))
         {
             juce::Logger::writeToLog(
                 utf8Text("MainComponent::playRandomCue: 再生できるキューがありません。numCues=")
-                + juce::String(cueList.getNumCues()));
+                + juce::String(numCues));
             return false;
         }
 
+        attemptedIndexes.add(index);
         const auto& cue = cueList.getCue(index);
         auto isLastAttempt = attempt == attemptCount - 1;
 
-        if (!startCuePlayback(cue, 0.0, isLastAttempt, true))
+        if (!startCuePlayback(cue, 0.0, isLastAttempt, true, fadeInOverrideSeconds))
         {
             playedCueIdsThisCycle.addIfNotAlreadyThere(cue.id);
             continue;
-        }
-
-        if (moveSelectionToChosenCue)
-        {
-            cueList.setSelectedIndex(index);
-            cueList.sendChangeMessage();
         }
 
         return true;
@@ -995,6 +1039,8 @@ void MainComponent::applyRandomPlaybackEnabled(bool shouldEnable)
         && audioEngine.isCuePlaying(latestStartedCueId)
         && findCueIndexById(latestStartedCueId) >= 0)
     {
+        playedCueIdsThisCycle.add(latestStartedCueId);
+        lastRandomCueId = latestStartedCueId;
         randomPlaybackHistory.add(latestStartedCueId);
         randomHistoryPosition = 0;
     }
@@ -1020,7 +1066,31 @@ void MainComponent::stopSelectedCue()
 
 void MainComponent::fadeInSelectedCue()
 {
+    auto fadeSeconds = toolbarFadeInSlider.getValue();
     auto selectedIndex = cueList.getSelectedIndex();
+
+    if (juce::isPositiveAndBelow(selectedIndex, cueList.getNumCues()))
+    {
+        const auto& cue = cueList.getCue(selectedIndex);
+
+        if (audioEngine.isCuePlaying(cue.id))
+        {
+            audioEngine.fadeInPlayingCue(cue.id, fadeSeconds);
+            return;
+        }
+    }
+
+    if (cueList.isRandomPlaybackEnabled())
+    {
+        if (cueList.getNumCues() <= 0)
+        {
+            juce::Logger::writeToLog(utf8Text("MainComponent::fadeInSelectedCue: 再生できるキューがありません。"));
+            return;
+        }
+
+        playRandomCue(true, fadeSeconds);
+        return;
+    }
 
     if (!juce::isPositiveAndBelow(selectedIndex, cueList.getNumCues()))
     {
@@ -1028,16 +1098,7 @@ void MainComponent::fadeInSelectedCue()
         return;
     }
 
-    const auto& cue = cueList.getCue(selectedIndex);
-    auto fadeSeconds = toolbarFadeInSlider.getValue();
-
-    if (audioEngine.isCuePlaying(cue.id))
-    {
-        audioEngine.fadeInPlayingCue(cue.id, fadeSeconds);
-        return;
-    }
-
-    startCuePlayback(cue, 0.0, true, true, fadeSeconds);
+    startCuePlayback(cueList.getCue(selectedIndex), 0.0, true, true, fadeSeconds);
 }
 
 void MainComponent::fadeOutSelectedCue()
