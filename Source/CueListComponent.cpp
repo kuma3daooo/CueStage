@@ -459,16 +459,18 @@ void CueListComponent::filesDropped(const juce::StringArray& files, int x, int y
     fileDragActive = false;
     repaint();
 
-    auto audioFiles = AudioFileDrop::collectAudioFiles(files);
-    if (audioFiles.isEmpty())
+    auto media = AudioFileDrop::collectMediaFromPaths(files);
+    if (media.isEmpty())
     {
         AudioFileDrop::notifyNoSupportedAudio("CueListComponent::filesDropped", files);
         return;
     }
 
-    AudioFileDrop::insertAudioCues(cueList, audioFiles, insertIndex);
-    cueList.setSelectedIndex(insertIndex);
-    cueList.sendChangeMessage();
+    auto result = AudioFileDrop::applyCollectedMedia(
+        cueList, media, insertIndex, media.includedDirectory, "CueListComponent::filesDropped");
+
+    if (media.includedDirectory && result.insertedCueCount == 0 && !result.interruptUpdated)
+        AudioFileDrop::notifyAlreadyRegistered("CueListComponent::filesDropped", files, utf8Text("音源のドロップ"));
 }
 
 void CueListComponent::changeListenerCallback(juce::ChangeBroadcaster* source)

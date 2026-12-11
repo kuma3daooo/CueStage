@@ -31,6 +31,7 @@ MainComponent::MainComponent()
     addAndMakeVisible(previousSongButton);
     addAndMakeVisible(nextSongButton);
     addAndMakeVisible(addCueButton);
+    addAndMakeVisible(addFolderButton);
     addAndMakeVisible(addEmptyCueButton);
     addAndMakeVisible(removeCueButton);
     addAndMakeVisible(openButton);
@@ -120,6 +121,7 @@ MainComponent::MainComponent()
     previousSongButton.onClick = [this] { playAdjacentSong(-1); };
     nextSongButton.onClick = [this] { playAdjacentSong(1); };
     addCueButton.onClick = [this] { addCueFromFileChooser(); };
+    addFolderButton.onClick = [this] { addCuesFromFolderChooser(); };
     addEmptyCueButton.onClick = [this] { addEmptyCue(); };
     removeCueButton.onClick = [this] { removeSelectedCue(); };
     openButton.onClick = [this] { openProject(); };
@@ -156,7 +158,7 @@ MainComponent::MainComponent()
     // (クリック直後でもSpaceキー等のショートカットが常に効くようにするため)
     for (auto* button : { &goButton, &playButton, &stopButton, &stopAllButton,
                           &previousSongButton, &nextSongButton,
-                          &addCueButton, &addEmptyCueButton, &removeCueButton,
+                          &addCueButton, &addFolderButton, &addEmptyCueButton, &removeCueButton,
                           &openButton, &saveButton, &settingsButton,
                           &networkSyncButton, &settingsNetworkSyncButton,
                           &interruptButton, &interruptSettingsButton,
@@ -308,17 +310,19 @@ void MainComponent::filesDropped(const juce::StringArray& files, int x, int y)
     fileDragActive = false;
     repaint();
 
-    auto audioFiles = AudioFileDrop::collectAudioFiles(files);
-    if (audioFiles.isEmpty())
+    auto media = AudioFileDrop::collectMediaFromPaths(files);
+    if (media.isEmpty())
     {
         AudioFileDrop::notifyNoSupportedAudio("MainComponent::filesDropped", files);
         return;
     }
 
     auto insertIndex = cueList.getNumCues();
-    AudioFileDrop::insertAudioCues(cueList, audioFiles, insertIndex);
-    cueList.setSelectedIndex(insertIndex);
-    cueList.sendChangeMessage();
+    auto result = AudioFileDrop::applyCollectedMedia(
+        cueList, media, insertIndex, media.includedDirectory, "MainComponent::filesDropped");
+
+    if (media.includedDirectory && result.insertedCueCount == 0 && !result.interruptUpdated)
+        AudioFileDrop::notifyAlreadyRegistered("MainComponent::filesDropped", files, utf8Text("音源のドロップ"));
 }
 
 void MainComponent::resized()
@@ -339,6 +343,8 @@ void MainComponent::resized()
     nextSongButton.setBounds(toolbar.removeFromLeft(84));
     toolbar.removeFromLeft(12);
     addCueButton.setBounds(toolbar.removeFromLeft(92));
+    toolbar.removeFromLeft(4);
+    addFolderButton.setBounds(toolbar.removeFromLeft(104));
     toolbar.removeFromLeft(4);
     addEmptyCueButton.setBounds(toolbar.removeFromLeft(100));
     toolbar.removeFromLeft(4);
@@ -407,6 +413,7 @@ void MainComponent::getAllCommands(juce::Array<juce::CommandID>& commands)
                         commandStopSelectedCue,
                         commandStopAllCues,
                         commandAddCueFromFile,
+                        commandAddCuesFromFolder,
                         commandAddEmptyCue,
                         commandRemoveSelectedCue,
                         commandSelectPreviousCue,
@@ -466,6 +473,13 @@ void MainComponent::getCommandInfo(juce::CommandID commandID, juce::ApplicationC
                            utf8Text("オーディオファイルを選択してキューを追加します"),
                            cueCategory, 0);
             result.addDefaultKeypress('n', juce::ModifierKeys::commandModifier);
+            break;
+
+        case commandAddCuesFromFolder:
+            result.setInfo(utf8Text("フォルダ追加"),
+                           utf8Text("フォルダ内の音源をキューへ追加し、「割り込み」サブフォルダがあれば強制割り込み曲として設定します"),
+                           cueCategory, 0);
+            result.addDefaultKeypress('f', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier);
             break;
 
         case commandAddEmptyCue:
@@ -585,8 +599,9 @@ bool MainComponent::perform(const InvocationInfo& info)
         case commandPlaySelectedCue:   playSelectedCue();        return true;
         case commandStopSelectedCue:   stopSelectedCue();        return true;
         case commandStopAllCues:       stopAllCues();            return true;
-        case commandAddCueFromFile:    addCueFromFileChooser();  return true;
-        case commandAddEmptyCue:       addEmptyCue();            return true;
+        case commandAddCueFromFile:    addCueFromFileChooser();    return true;
+        case commandAddCuesFromFolder: addCuesFromFolderChooser(); return true;
+        case commandAddEmptyCue:       addEmptyCue();              return true;
         case commandRemoveSelectedCue: removeSelectedCue();      return true;
         case commandSelectPreviousCue: selectAdjacentCue(-1);    return true;
         case commandSelectNextCue:     selectAdjacentCue(1);     return true;
@@ -852,6 +867,47 @@ void MainComponent::addCueFromFileChooser()
         AudioFileDrop::insertAudioCues(cueList, audioFiles, insertIndex);
         cueList.setSelectedIndex(insertIndex);
         cueList.sendChangeMessage();
+    });
+}
+
+void MainComponent::addCuesFromFolderChooser()
+{
+    activeFileChooser = std::make_unique<juce::FileChooser>(
+        utf8Text("オーディオフォルダを選択"),
+        lastAddedFolder);
+
+    auto chooserFlags = juce::FileBrowserComponent::openMode
+        | juce::FileBrowserComponent::canSelectDirectories;
+
+    activeFileChooser->launchAsync(chooserFlags, [this](const juce::FileChooser& chooser)
+    {
+        auto folder = chooser.getResult();
+        if (folder == juce::File() || !folder.isDirectory())
+            return;
+
+        lastAddedFolder = folder;
+
+        auto media = AudioFileDrop::collectMediaFromDirectory(folder);
+        if (media.isEmpty())
+        {
+            AudioFileDrop::notifyNoSupportedAudio(
+                "MainComponent::addCuesFromFolderChooser",
+                juce::StringArray { folder.getFullPathName() },
+                utf8Text("フォルダの追加"));
+            return;
+        }
+
+        auto insertIndex = cueList.getNumCues();
+        auto result = AudioFileDrop::applyCollectedMedia(
+            cueList, media, insertIndex, true, "MainComponent::addCuesFromFolderChooser");
+
+        if (result.insertedCueCount == 0 && !result.interruptUpdated)
+        {
+            AudioFileDrop::notifyAlreadyRegistered(
+                "MainComponent::addCuesFromFolderChooser",
+                juce::StringArray { folder.getFullPathName() },
+                utf8Text("フォルダの追加"));
+        }
     });
 }
 

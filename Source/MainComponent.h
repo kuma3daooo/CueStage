@@ -49,6 +49,7 @@ private:
         commandStopSelectedCue,
         commandStopAllCues,
         commandAddCueFromFile,
+        commandAddCuesFromFolder,
         commandAddEmptyCue,
         commandRemoveSelectedCue,
         commandSelectPreviousCue,
@@ -77,6 +78,7 @@ private:
     void changeListenerCallback(juce::ChangeBroadcaster* source) override;
 
     void addCueFromFileChooser();
+    void addCuesFromFolderChooser();
     void addEmptyCue();
     void removeSelectedCue();
     void goCue();
@@ -175,6 +177,7 @@ private:
     juce::TextButton previousSongButton { utf8Text("前の曲") };
     juce::TextButton nextSongButton { utf8Text("次の曲") };
     juce::TextButton addCueButton { utf8Text("キュー追加") };
+    juce::TextButton addFolderButton { utf8Text("フォルダ追加") };
     juce::TextButton addEmptyCueButton { utf8Text("空キュー追加") };
     juce::TextButton removeCueButton { utf8Text("キュー削除") };
     juce::TextButton openButton { utf8Text("開く") };
@@ -209,6 +212,7 @@ private:
     juce::Label totalDurationLabel;
 
     juce::File currentProjectFile;
+    juce::File lastAddedFolder;
     std::unique_ptr<juce::FileChooser> activeFileChooser;
     bool fileDragActive = false;
 
